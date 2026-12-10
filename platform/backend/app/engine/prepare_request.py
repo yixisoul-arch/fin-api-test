@@ -25,11 +25,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from .param_resolver import resolve_param
+from ..services.body_builder import pop_file_fields_from_body
 from .nested_path import get_nested_value, set_nested_value
+from .param_resolver import resolve_param
 from .type_coercer import apply_field_types, coerce_json_strings
 from .variables import order_params
-from ..services.body_builder import pop_file_fields_from_body
 
 
 @dataclass
@@ -152,22 +152,15 @@ def _has_path(obj: Any, path: str) -> bool:
     return True
 
 
-def prepare_request(api, config, *, context, self_node: str,
-                    base_headers, db_client) -> RequestParts:
-    """组装一个节点的请求。
-
-    - api：ApiDefinition（fields / request_template / headers_template）
-    - config：数据集行内该节点的入参配置视图（params；None = 无配置）
-    - context：ExecutionContext（v2，registry 注册表）
-    - self_node：本节点 id（命名空间锚：参数解析结果 / SQL 结果归属）
-    """
-    registry = context.registry
+def _request_inputs(api, config) -> tuple[list, dict[str, dict], dict[str, dict]]:
+    """Extract the immutable API fields and node parameter sections."""
     fields = getattr(api, "fields", None) or []
     params_cfg = (getattr(config, "params", None) or {}) if config else {}
-    body_params: dict[str, dict] = params_cfg.get("body") or {}
-    header_params: dict[str, dict] = params_cfg.get("headers") or {}
+    return fields, params_cfg.get("body") or {}, params_cfg.get("headers") or {}
 
-    # 1. 骨架
+
+def _body_skeleton(api, fields: list) -> tuple[Any, list[str], dict[str, str]]:
+    """Create the body skeleton and field type lookup before resolving params."""
     if fields:
         body: Any = {}
         resolve_keys = [f.key for f in fields if f.key]
@@ -176,15 +169,16 @@ def prepare_request(api, config, *, context, self_node: str,
         resolve_keys = list(body.keys()) if isinstance(body, dict) else []
     field_types = {f.key: (f.field_type or "string") for f in fields if f.key}
 
-    # 2. 数组字段先建空表占位：嵌套路径参数（如 writeoff_object.0.xxx）才能落进
-    #    list——set_nested_value 对不存在的中间键建 dict，会破坏数组语义
-    #    （模板静态数组值保留；此时 body[key] 为 None/"" 才占位）
+    # Nested index params need their array container before set_nested_value runs.
     for key, ft in field_types.items():
         if ft == "array" and get_nested_value(body, key) in (None, ""):
             set_nested_value(body, key, [])
+    return body, resolve_keys, field_types
 
-    # 3. 参数解析：拓扑序（依赖本节点其他参数的先其依赖）；未配置字段空占位。
-    #    通配路径参数在容器参数后逐元素展开
+
+def _resolve_body_params(body: Any, body_params: dict[str, dict], field_types: dict[str, str],
+                         *, registry, self_node: str, db_client) -> None:
+    """Resolve configured body params in dependency order and register results."""
     for path in order_params(body_params, self_node):
         spec = body_params[path]
         if "*" in path:
@@ -193,57 +187,66 @@ def prepare_request(api, config, *, context, self_node: str,
             continue
         val = resolve_param(path, spec, registry=registry,
                             self_node=self_node, db_client=db_client)
-        # 顶层 array 字段自身的空标量参数（constant ""/None，常见于迁移产物）不落盘：
-        # 下方归一本会转 []，先写会破坏嵌套路径参数（x.0.y）所需的 list 骨架。
-        # 仅拦「参数路径本身就是顶层 array 字段」——数组内嵌套路径（statement.0.x）
-        # 的空值必须照发（#965/#966 回归：path.split(".")[0] 判断误杀
-        # statement.0.receipt_account 空串，请求缺失字段致服务端 null 500）
+        # Empty scalar values on a top-level array are normalized below.  Skipping
+        # registration here also preserves the legacy alias behavior.
         if val in (None, "") and field_types.get(path) == "array":
-            continue  # 不写也不注册（与旧动作空值跳过语义一致，避免覆盖末段别名）
-        # 数字下标参数打到非 array 字段（如 string 字段的 customer_id.0，导入拆解
-        # 遗留脏路径）不落盘：set_nested_value 会把下标建成 {"0": val} 破坏请求
-        # （2026-10-12 record 995 回归）；字段空占位兜底。仅拦「字段.0」形态——
-        # 更深层的嵌套下标（object 字段内的合法数组，如 cny_require.rate_list.0.x）
-        # 契约无法判定，不拦；array 字段与无字段契约的模板参数不受影响
-        segs = path.split(".")
-        if (len(segs) > 1 and segs[1].isdigit()
-                and field_types.get(segs[0]) not in (None, "array")):
+            continue
+        segments = path.split(".")
+        # Ignore legacy `scalar.0` paths; deeper nested indexes remain valid.
+        if (len(segments) > 1 and segments[1].isdigit()
+                and field_types.get(segments[0]) not in (None, "array")):
             continue
         set_nested_value(body, path, val)
         _register(registry, self_node, path, val)
+
+
+def _fill_unconfigured_fields(body: Any, resolve_keys: list[str], body_params: dict[str, dict],
+                              field_types: dict[str, str]) -> None:
+    """Fill fields absent from node params while preserving template values."""
     for key in dict.fromkeys(resolve_keys):
         if key in body_params:
             continue
         target = body if not (isinstance(body, list) and body and isinstance(body[0], dict)) else body[0]
         if get_nested_value(target, key) is not None:
-            continue  # 模板静态值保留，不用空值占位覆盖
+            continue
         set_nested_value(target, key, _empty_placeholder(field_types.get(key, "string")))
 
-    # array 字段空标量归一（""/None → []）：空值参数落盘后，
-    # 嵌套路径参数（如 writeoff_object.0.xxx）才能按数组下标建元素
+
+def _normalize_array_fields(body: Any, field_types: dict[str, str]) -> None:
+    """Normalize empty array scalars after configured params have been written."""
     for key, ft in field_types.items():
-        if ft != "array":
-            continue
-        if get_nested_value(body, key) in (None, ""):
+        if ft == "array" and get_nested_value(body, key) in (None, ""):
             set_nested_value(body, key, [])
 
-    # 3.5 数组元素未配置字段补空串：示例值首元素结构 = 元素契约源
-    #     （「未配置即常量空，请求不缺失字段」；显式 null 与通配产物不覆盖）
-    for f in fields:
-        if not f.key or (f.field_type or "string") != "array":
+
+def _fill_array_element_defaults(body: Any, fields: list) -> None:
+    """Fill missing scalar leaves in array elements from their example contract."""
+    for field in fields:
+        if not field.key or (field.field_type or "string") != "array":
             continue
-        leaves = _example_leaf_paths(_example_first_element(getattr(f, "default_value", None)))
+        leaves = _example_leaf_paths(_example_first_element(getattr(field, "default_value", None)))
         if not leaves:
             continue
-        arr = get_nested_value(body, f.key)
+        arr = get_nested_value(body, field.key)
         if not isinstance(arr, list):
             continue
         for item in arr:
             if not isinstance(item, dict):
                 continue
-            for lp in leaves:
-                if not _has_path(item, lp):
-                    set_nested_value(item, lp, "")
+            for leaf in leaves:
+                if not _has_path(item, leaf):
+                    set_nested_value(item, leaf, "")
+
+
+def _assemble_body(api, fields: list, body_params: dict[str, dict], *, registry,
+                   self_node: str, db_client) -> tuple[Any, list]:
+    """Build, resolve, coerce, and strip file fields from a request body."""
+    body, resolve_keys, field_types = _body_skeleton(api, fields)
+    _resolve_body_params(body, body_params, field_types, registry=registry,
+                         self_node=self_node, db_client=db_client)
+    _fill_unconfigured_fields(body, resolve_keys, body_params, field_types)
+    _normalize_array_fields(body, field_types)
+    _fill_array_element_defaults(body, fields)
 
     # 数组请求体（字段骨架路径）：request_template 为 list 表示 body 本身是 [{...}]
     if fields and isinstance(api.request_template, list):
@@ -254,13 +257,30 @@ def prepare_request(api, config, *, context, self_node: str,
     body = apply_field_types(body, api)
 
     # 5. file 字段剥离
-    body, file_fields = pop_file_fields_from_body(body, api)
+    return pop_file_fields_from_body(body, api)
 
-    # 6. headers：环境公共头 + 接口模板（null 显式剔除）+ 节点参数覆盖
+
+def _assemble_headers(api, header_params: dict[str, dict], *, registry,
+                      self_node: str, base_headers, db_client) -> dict:
+    """Merge base, API template, and node header params in precedence order."""
     headers = {**deepcopy(base_headers or {}),
                **deepcopy(getattr(api, "headers_template", None) or {})}
     headers = {k: v for k, v in headers.items() if v is not None}
     for name, spec in header_params.items():
         headers[name] = resolve_param(f"header:{name}", spec, registry=registry,
                                       self_node=self_node, db_client=db_client)
+    return headers
+
+
+def prepare_request(api, config, *, context, self_node: str,
+                    base_headers, db_client) -> RequestParts:
+    """Assemble a node request while keeping body and header concerns separate."""
+    fields, body_params, header_params = _request_inputs(api, config)
+    registry = context.registry
+    body, file_fields = _assemble_body(
+        api, fields, body_params, registry=registry, self_node=self_node,
+        db_client=db_client)
+    headers = _assemble_headers(
+        api, header_params, registry=registry, self_node=self_node,
+        base_headers=base_headers, db_client=db_client)
     return RequestParts(body=body, headers=headers, file_fields=file_fields)

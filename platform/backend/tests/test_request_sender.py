@@ -298,6 +298,12 @@ class TestSendRequestErrorTaxonomy:
         code, data, err = send_request(None, c, _api(), {})
         assert code == 0 and "conn refused" in str(data["error"])
 
+    def test_unexpected_error_is_logged(self, caplog):
+        c = StubClient(exc=RuntimeError("conn refused"))
+        with caplog.at_level("WARNING", logger="app.services.request_sender"):
+            send_request(None, c, _api(), {})
+        assert "[请求异常] POST /order 未预期异常" in caplog.text
+
 
 class TestNoParallelImplementations:
     """架构守卫：请求发送只允许一份实现（services.request_sender）"""

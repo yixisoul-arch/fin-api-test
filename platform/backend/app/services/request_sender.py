@@ -19,8 +19,10 @@ replay_service.replay_step（报告页步骤重放）。
 """
 import base64
 import json
+import logging
 from typing import Any
 
+from .. import models
 from ..core.exceptions import (
     AuthError,
     BusinessError,
@@ -29,8 +31,6 @@ from ..core.exceptions import (
     HttpTimeoutError,
     JsonParseError,
 )
-
-from .. import models
 from ..engine.nested_path import get_nested_value
 from ..services.cipher_service import (
     DEFAULT_SEGMENT_SIZE,
@@ -40,6 +40,8 @@ from ..services.cipher_service import (
     sign_to_base64,
 )
 from ..services.file_helpers import resolve_physical_path
+
+logger = logging.getLogger(__name__)
 
 
 def build_multipart_files(db, file_fields: list[tuple[str, str]]) -> list:
@@ -92,6 +94,103 @@ def _is_form_urlencoded(headers: dict | None) -> bool:
     """headers 声明 Content-Type 为 x-www-form-urlencoded（curl 导入的表单接口）"""
     ct = (headers or {}).get("Content-Type") or (headers or {}).get("content-type") or ""
     return "x-www-form-urlencoded" in ct.lower()
+
+
+def _first_dict_or_self(body: Any) -> Any:
+    """数组请求体在 query/form 通道中取首个对象，其他形态保持原值。"""
+    if isinstance(body, list) and body and isinstance(body[0], dict):
+        return body[0]
+    return body
+
+
+def _multipart_form_data(body: Any) -> dict | None:
+    """multipart 只接受对象表单；数组请求体使用首个对象。"""
+    value = _first_dict_or_self(body)
+    return value if isinstance(value, dict) else None
+
+
+def _dispatch_request(db, client, api, wire_body: Any,
+                      file_fields: list[tuple[str, str]] | None,
+                      timeout: int, files_payload: list) -> Any:
+    """按请求体类型选择 HTTP 客户端通道。
+
+    ``files_payload`` 由调用方持有，确保 multipart 请求在客户端抛异常时仍能
+    经过外层 finally 清理资源。
+    """
+    if api.method.upper() == "GET":
+        return client.get(
+            api.path, params=_first_dict_or_self(wire_body), timeout=timeout)
+
+    if file_fields:
+        files_payload.extend(build_multipart_files(db, file_fields))
+        if files_payload:
+            saved_headers = client.headers
+            client.headers = {
+                k: v for k, v in saved_headers.items()
+                if k.lower() != "content-type"
+            }
+            try:
+                return client.post_multipart(
+                    api.path,
+                    data=_multipart_form_data(wire_body),
+                    files=files_payload,
+                    timeout=timeout,
+                )
+            finally:
+                client.headers = saved_headers
+        if _is_form_urlencoded(client.headers):
+            return client.post_form(
+                api.path, data=_first_dict_or_self(wire_body), timeout=timeout)
+
+    if _is_form_urlencoded(client.headers):
+        return client.post_form(
+            api.path, data=_first_dict_or_self(wire_body), timeout=timeout)
+    return client.post(api.path, json=wire_body, timeout=timeout)
+
+
+def _build_wire_body(api, body: Any, req_cfg: dict, req_on: bool,
+                     cipher_keys: dict,
+                     file_fields: list[tuple[str, str]] | None,
+                     headers: dict | None, default_headers: dict | None,
+                     cipher_out: dict | None) -> Any:
+    """根据请求加密配置构造实际发送体，不修改调用方的明文 body。"""
+    if not req_on:
+        return body
+
+    req_mode = str(req_cfg.get("mode") or "encrypt").strip().lower()
+    if api.method.upper() == "GET":
+        raise CipherError(
+            f"接口【{api.name}】开启了请求加密/参数签名，但 GET 请求的参数"
+            "在 URL 上无法承载，请关闭加密配置或改用 POST")
+    request_headers = headers if headers is not None else default_headers
+    if file_fields or _is_form_urlencoded(request_headers):
+        raise CipherError(
+            f"接口【{api.name}】开启了请求加密/参数签名，仅支持 JSON 请求体，"
+            "请移除 file 字段 / 去掉 form-urlencoded 的 Content-Type 声明，"
+            "或关闭加密配置")
+    key_name = str(req_cfg.get("key") or "").strip()
+    if not key_name:
+        raise CipherError(
+            f"接口【{api.name}】开启了请求加密/签名但未指定密钥对名称，"
+            "请到「接口编辑 → 加密配置」填写（须与环境「加密配置」里的名称一致）")
+    pair = resolve_key_pair(cipher_keys, key_name)
+    if req_mode == "sign":
+        return _build_signed_envelope(api, req_cfg, pair, body, cipher_out)
+    if req_mode == "encrypt":
+        public_material = pair.get("public_key")
+        if not public_material:
+            raise CipherError(
+                f"密钥对「{key_name}」缺少公钥，请到「环境编辑 → 加密配置」补录")
+        segment_size = int(req_cfg.get("segment_size") or DEFAULT_SEGMENT_SIZE)
+        wrapper_field = str(req_cfg.get("wrapper_field") or "requestCipher")
+        cipher_b64 = encrypt_json_body(body, public_material, segment_size)
+        if cipher_out is not None:
+            cipher_out["request"] = cipher_b64
+        return {wrapper_field: cipher_b64}
+    raise CipherError(
+        f"接口【{api.name}】加密配置的请求模式无效：{req_mode!r}"
+        "（支持：encrypt 加密信封 / sign 参数签名），请到"
+        "「接口编辑 → 加密配置」修正")
 
 
 def _build_response_decoder(resp_cfg: dict, req_cfg: dict,
@@ -221,7 +320,6 @@ def send_request(db, client, api, body: Any,
     resp_on = bool(resp_cfg.get("enabled"))
     cipher_keys = getattr(client, "cipher_keys", None) or {}
 
-    wire_body = body
     files_payload: list = []
     saved_client_headers = client.headers if headers is not None else None
     # —— 响应解密 decoder（发送窗口临时挂载，finally 恢复；在 HttpClient 内部
@@ -232,95 +330,17 @@ def send_request(db, client, api, body: Any,
         # —— 请求加密：配置/密钥问题抛 CipherError(stage=request)，由下方 except
         # 统一分流为 (0, error) 元组——三条链路（DAG 重试循环/调试/重放）均按
         # 返回值驱动，不接异常 ——
-        if req_on:
-            req_mode = str(req_cfg.get("mode") or "encrypt").strip().lower()
-            if api.method.upper() == "GET":
-                raise CipherError(
-                    f"接口【{api.name}】开启了请求加密/参数签名，但 GET 请求的参数"
-                    "在 URL 上无法承载，请关闭加密配置或改用 POST")
-            if file_fields or _is_form_urlencoded(headers if headers is not None
-                                                  else getattr(client, "headers", None)):
-                raise CipherError(
-                    f"接口【{api.name}】开启了请求加密/参数签名，仅支持 JSON 请求体，"
-                    "请移除 file 字段 / 去掉 form-urlencoded 的 Content-Type 声明，"
-                    "或关闭加密配置")
-            key_name = str(req_cfg.get("key") or "").strip()
-            if not key_name:
-                raise CipherError(
-                    f"接口【{api.name}】开启了请求加密/签名但未指定密钥对名称，"
-                    "请到「接口编辑 → 加密配置」填写（须与环境「加密配置」里的名称一致）")
-            pair = resolve_key_pair(cipher_keys, key_name)
-            if req_mode == "sign":
-                # 亿海融参数签名：data=Base64(JSON) 不加密 + sign=私钥签名
-                wire_body = _build_signed_envelope(api, req_cfg, pair, body, cipher_out)
-            elif req_mode == "encrypt":
-                # 海关 requestCipher 信封（缺省模式，行为与历史版本完全一致）
-                public_material = pair.get("public_key")
-                if not public_material:
-                    raise CipherError(
-                        f"密钥对「{key_name}」缺少公钥，请到「环境编辑 → 加密配置」补录")
-                segment_size = int(req_cfg.get("segment_size") or DEFAULT_SEGMENT_SIZE)
-                wrapper_field = str(req_cfg.get("wrapper_field") or "requestCipher")
-                cipher_b64 = encrypt_json_body(body, public_material, segment_size)
-                if cipher_out is not None:
-                    cipher_out["request"] = cipher_b64
-                # 新建信封 dict，绝不改传入 body——调用方的 request_body 变量保持明文落库
-                wire_body = {wrapper_field: cipher_b64}
-            else:
-                raise CipherError(
-                    f"接口【{api.name}】加密配置的请求模式无效：{req_mode!r}"
-                    "（支持：encrypt 加密信封 / sign 参数签名），请到"
-                    "「接口编辑 → 加密配置」修正")
+        wire_body = _build_wire_body(
+            api, body, req_cfg, req_on, cipher_keys, file_fields, headers,
+            getattr(client, "headers", None), cipher_out)
         if resp_on:
             client.response_decoder = _build_response_decoder(
                 resp_cfg, req_cfg, cipher_keys, cipher_out)
             decoder_installed = True
         if headers is not None:
             client.headers = headers
-        if api.method.upper() == "GET":
-            # 数组请求体（is_array_body）取首元素作 query 参数，
-            # 避免整个 list 传给 requests.params 触发 k-v 解包异常
-            params = wire_body
-            if isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
-                params = wire_body[0]
-            resp = client.get(api.path, params=params, timeout=timeout)
-        elif file_fields:
-            # 含文件字段：构建 multipart/form-data
-            files_payload = build_multipart_files(db, file_fields)
-            if files_payload:
-                # multipart 请求去掉 Content-Type，让 requests 自动生成 boundary
-                saved_headers = client.headers
-                multipart_headers = {k: v for k, v in saved_headers.items()
-                                     if k.lower() != "content-type"}
-                client.headers = multipart_headers
-                # multipart form_data：dict 直接用，list（数组请求体）取首元素
-                if isinstance(wire_body, dict):
-                    form_data = wire_body
-                elif isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict):
-                    form_data = wire_body[0]
-                else:
-                    form_data = None
-                try:
-                    resp = client.post_multipart(
-                        api.path, data=form_data, files=files_payload, timeout=timeout
-                    )
-                finally:
-                    client.headers = saved_headers
-            elif _is_form_urlencoded(client.headers):
-                # 无有效文件可发 + 表单接口：按声明编码发送（与下方 POST 主分支同口径）
-                form_data = wire_body[0] if isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict) else wire_body
-                resp = client.post_form(api.path, data=form_data, timeout=timeout)
-            else:
-                resp = client.post(api.path, json=wire_body, timeout=timeout)
-        elif _is_form_urlencoded(client.headers):
-            # 表单接口（curl 导入声明 x-www-form-urlencoded）：必须用表单编码发送。
-            # 此前统一走 json= 且 headers 已声明 form 时 requests 不会改写 Content-Type，
-            # 形成「form 声明 + JSON 文本」的错配请求，服务端按表单解析取不到任何字段
-            # （如 precheckSyncFiles.html 的 order_no）。数组请求体取首元素（与 GET/multipart 同口径）
-            form_data = wire_body[0] if isinstance(wire_body, list) and wire_body and isinstance(wire_body[0], dict) else wire_body
-            resp = client.post_form(api.path, data=form_data, timeout=timeout)
-        else:
-            resp = client.post(api.path, json=wire_body, timeout=timeout)
+        resp = _dispatch_request(
+            db, client, api, wire_body, file_fields, timeout, files_payload)
         # HttpClient 成功返回即 HTTP 200 且业务码 200
         return 200, resp, None
     except HttpStatusError as e:
@@ -354,7 +374,7 @@ def send_request(db, client, api, body: Any,
         return 0, {"error": str(e)}, str(e)
     except Exception as e:
         # 未预期的请求异常（如连接错误、SSL 错误等），记录日志便于排查
-        print(f"[请求异常] {api.method} {api.path} 未预期异常: {e}")
+        logger.warning("[请求异常] %s %s 未预期异常: %s", api.method, api.path, e)
         return 0, {"error": str(e)}, str(e)
     finally:
         if files_payload:

@@ -52,6 +52,34 @@ class TestEntryExitIds:
         assert exits == {"a", "b"}
 
 
+class TestCombinedSegment:
+    def test_build_segment_remaps_graph_and_configs(self):
+        """单段构建：图、位置、节点配置和入口/出口一次完成重映射。"""
+        case = _case(
+            7,
+            nodes=[_node("a", x=10, y=2), _node("b", x=30, y=4)],
+            edges=[_edge("a", "b")],
+            configs=[_nc("a", api_id=5, extract=[{"name": "token"}], wait=20)],
+        )
+
+        segment = svc._build_combined_segment(case, x_offset=420, source_id=7)
+
+        assert [node["id"] for node in segment["nodes"]] == ["c7_a", "c7_b"]
+        assert segment["nodes"][0]["position"] == {"x": 430, "y": 2}
+        assert segment["edges"] == [{
+            "id": "e_c7_a_c7_b", "source": "c7_a", "target": "c7_b",
+        }]
+        assert segment["id_map"] == {"a": "c7_a", "b": "c7_b"}
+        assert segment["entries"] == {"c7_a"}
+        assert segment["exits"] == {"c7_b"}
+        assert segment["config_payloads"] == [{
+            "node_id": "c7_a", "api_id": 5,
+            "post_extract": [{"name": "token"}], "assertions": [],
+            "wait_after_ms": 20, "env_id": None,
+            "contract_template_id": None,
+        }]
+
+
 class TestCombineCases:
     def _run(self, cases, case_ids=None):
         """mock 掉 crud.get_testcase / create_testcase / fill_audit_names，跑组合并返回 (新用例载荷, 落库入参)"""

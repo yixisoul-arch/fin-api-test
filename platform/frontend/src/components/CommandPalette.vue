@@ -133,14 +133,18 @@ function scoreMatch(query: string, ...fields: string[]): number {
 const results = computed<CmdItem[]>(() => {
   const kw = keyword.value.trim().toLowerCase()
   const scored: { item: CmdItem; score: number }[] = []
+  const add = (item: CmdItem, ...fields: string[]) => {
+    const score = scoreMatch(kw, ...fields)
+    if (!kw || score >= 0) scored.push({ item, score })
+  }
+
   for (const c of cases.value) {
     const item: CmdItem = {
       key: 'case-' + c.id, type: 'case', title: c.name,
       sub: `用例 #${c.id}`, kindLabel: '用例',
       action: () => { router.push(`/cases/designer/${c.id}`); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub)
   }
   for (const a of apis.value) {
     const item: CmdItem = {
@@ -148,8 +152,7 @@ const results = computed<CmdItem[]>(() => {
       sub: `${a.method} ${a.code}`, kindLabel: '接口',
       action: () => { router.push(`/apis/edit/${a.id}`); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub, a.code, a.path || '')
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub, a.code, a.path || '')
   }
   for (const p of projects.value) {
     const item: CmdItem = {
@@ -157,8 +160,7 @@ const results = computed<CmdItem[]>(() => {
       sub: `项目 #${p.id}`, kindLabel: '项目',
       action: () => { store.setProject(p.id); router.push('/apis'); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub)
   }
   // 项目内资源：数据集 / 环境 / 文件 / 字典（命中即跳对应管理页）
   for (const d of datasets.value) {
@@ -167,8 +169,7 @@ const results = computed<CmdItem[]>(() => {
       sub: `数据集 #${d.id}`, kindLabel: '数据集',
       action: () => { router.push('/datasets'); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub)
   }
   for (const v of envs.value) {
     const item: CmdItem = {
@@ -176,8 +177,7 @@ const results = computed<CmdItem[]>(() => {
       sub: `环境 #${v.id}`, kindLabel: '环境',
       action: () => { router.push('/envs'); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub)
   }
   for (const f of files.value) {
     const item: CmdItem = {
@@ -185,8 +185,7 @@ const results = computed<CmdItem[]>(() => {
       sub: '文件', kindLabel: '文件',
       action: () => { router.push('/files'); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub)
   }
   for (const d of dicts.value) {
     const item: CmdItem = {
@@ -194,8 +193,7 @@ const results = computed<CmdItem[]>(() => {
       sub: '字段字典', kindLabel: '字典',
       action: () => { router.push('/dictionary'); close() }
     }
-    const score = scoreMatch(kw, item.title, d.key, d.label)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, d.key, d.label)
   }
   // 导航快捷项（首页置顶；顺序与侧边栏一致：工作流在前、准备项与管理沉底）
   const navs: { title: string; path: string; sub?: string }[] = [
@@ -222,8 +220,7 @@ const results = computed<CmdItem[]>(() => {
       sub: n.sub || '页面导航', kindLabel: '导航',
       action: () => { router.push(n.path); close() }
     }
-    const score = scoreMatch(kw, item.title, item.sub)
-    if (!kw || score >= 0) scored.push({ item, score })
+    add(item, item.title, item.sub)
   }
   // 有搜索词时按分数降序，无搜索词时保持原始顺序
   if (kw) scored.sort((a, b) => b.score - a.score)

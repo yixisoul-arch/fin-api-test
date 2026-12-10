@@ -79,14 +79,13 @@ def _plan_apis(db: Session, payload: dict, project_id: int) -> tuple[dict, list[
     return apis, warnings
 
 
-def import_cases(db: Session, payload: dict, project_id: int, user_id: int | None = None, *,
-                 group_id: int | None = None, env_id: int | None = None,
-                 dry_run: bool = False) -> dict:
-    """导入导出 v2 用例迁移包。dry_run=True 只统计不落库；否则整批单事务重建。
-
-    group_id：导入用例统一分组（None=未分组）；env_id：统一环境绑定（None=不绑定）。
-    """
-    _validate_payload(payload)
+def _validate_target(
+    db: Session,
+    project_id: int,
+    group_id: int | None,
+    env_id: int | None,
+) -> None:
+    """确认导入覆盖的项目、分组和环境都存在。"""
     if not db.query(models.Project).get(project_id):
         raise ImportPayloadError(f"目标项目不存在: {project_id}")
     if group_id is not None and not db.query(models.CaseGroup).get(group_id):
@@ -94,35 +93,53 @@ def import_cases(db: Session, payload: dict, project_id: int, user_id: int | Non
     if env_id is not None and not db.query(models.Environment).get(env_id):
         raise ImportPayloadError(f"指定环境不存在: {env_id}")
 
-    apis, warnings = _plan_apis(db, payload, project_id)
 
-    if dry_run:
-        existing_names = {name for (name,) in db.query(models.TestCase.name)
-                          .filter(models.TestCase.project_id == project_id).all()}
-        case_rows = []
-        for item in payload["items"]:
-            name = item.get("name") or "（无名）"
-            if name in existing_names:
-                warnings.append(f"目标项目已存在同名用例「{name}」，导入会创建同名副本")
-            nodes = item.get("nodes") or []
-            case_rows.append({
-                "name": name, "nodes": len(nodes), "ui_nodes": 0,
-                "datasets": len(item.get("datasets") or []),
-                "rows": sum(len(d.get("rows") or []) for d in (item.get("datasets") or [])),
-            })
-        return {
-            "dry_run": True,
-            "case_count": len(case_rows),
-            "cases": case_rows,
-            "reuse_apis": [f"{m} {p}" for (m, p), (_, tid) in apis.items() if tid],
-            "create_apis": [f"{m} {p}" for (m, p), (_, tid) in apis.items() if not tid],
-            "reuse_elements": [], "create_elements": [],
-            "reuse_actions": [], "create_actions": [],
-            "create_scope_labels": [],
-            "warnings": warnings,
-        }
+def _dry_run_result(
+    db: Session,
+    payload: dict,
+    project_id: int,
+    apis: dict,
+    warnings: list[str],
+) -> dict:
+    """生成预演统计，不创建任何持久化对象。"""
+    existing_names = {
+        name for (name,) in db.query(models.TestCase.name)
+        .filter(models.TestCase.project_id == project_id).all()
+    }
+    case_rows = []
+    for item in payload["items"]:
+        name = item.get("name") or "（无名）"
+        if name in existing_names:
+            warnings.append(f"目标项目已存在同名用例「{name}」，导入会创建同名副本")
+        nodes = item.get("nodes") or []
+        datasets = item.get("datasets") or []
+        case_rows.append({
+            "name": name,
+            "nodes": len(nodes),
+            "ui_nodes": 0,
+            "datasets": len(datasets),
+            "rows": sum(len(d.get("rows") or []) for d in datasets),
+        })
+    return {
+        "dry_run": True,
+        "case_count": len(case_rows),
+        "cases": case_rows,
+        "reuse_apis": [f"{m} {p}" for (m, p), (_, tid) in apis.items() if tid],
+        "create_apis": [f"{m} {p}" for (m, p), (_, tid) in apis.items() if not tid],
+        "reuse_elements": [], "create_elements": [],
+        "reuse_actions": [], "create_actions": [],
+        "create_scope_labels": [],
+        "warnings": warnings,
+    }
 
-    # ---- 接口先行：按快照重建缺失项（复用目标项目已有 (method, path)） ----
+
+def _create_imported_apis(
+    db: Session,
+    apis: dict,
+    project_id: int,
+    user_id: int | None,
+) -> tuple[dict, int]:
+    """按接口快照复用或创建接口，并回放字段表。"""
     api_id_by_mp: dict = {}
     created_apis = 0
     for (method, path), (snap, target_id) in apis.items():
@@ -145,70 +162,143 @@ def import_cases(db: Session, payload: dict, project_id: int, user_id: int | Non
                 sort_order=f.get("sort_order", 0)))
         api_id_by_mp[(method, path)] = api_obj.id
         created_apis += 1
+    return api_id_by_mp, created_apis
 
-    # ---- 用例主体：TestCase + node_configs + datasets（单事务，最后统一 commit） ----
-    case_ids: list[int] = []
+
+def _import_case(
+    db: Session,
+    item: dict,
+    project_id: int,
+    user_id: int | None,
+    group_id: int | None,
+    env_id: int | None,
+    api_id_by_mp: dict,
+    warnings: list[str],
+) -> tuple[int, int, int]:
+    """创建单个用例及其节点配置、数据集和数据行。"""
+    case = models.TestCase(
+        project_id=project_id, group_id=group_id,
+        name=item.get("name") or "导入用例",
+        description=item.get("description"),
+        dag_config={"nodes": item.get("nodes") or [], "edges": item.get("edges") or []},
+        env_id=env_id, created_by=user_id, updated_by=user_id)
+    db.add(case)
+    db.flush()
+
+    for node in item.get("nodes") or []:
+        _import_node_config(db, case, item, node, api_id_by_mp, warnings)
+
+    dataset_total, created_rows = _import_datasets(db, item, case, project_id, user_id)
+    return case.id, dataset_total, created_rows
+
+
+def _import_node_config(
+    db: Session,
+    case: models.TestCase,
+    item: dict,
+    node: dict,
+    api_id_by_mp: dict,
+    warnings: list[str],
+) -> None:
+    cfg = node.get("config")
+    if not cfg:
+        return
+    snap = node.get("api_snapshot")
+    api_id = None
+    if snap and snap.get("path"):
+        api_id = api_id_by_mp.get(((snap.get("method") or "POST").upper(), snap["path"]))
+    if cfg.get("contract_template_id"):
+        warnings.append(
+            f"用例「{item.get('name')}」节点 {node.get('id')} 的契约模板绑定不随迁移"
+            "（已置为隐式全量字段），请在导入后按目标项目模板重绑")
+    db.add(models.CaseNodeConfig(
+        case_id=case.id, node_id=node.get("id") or "", api_id=api_id,
+        post_extract=cfg.get("post_extract") or [],
+        assertions=cfg.get("assertions") or [],
+        wait_after_ms=cfg.get("wait_after_ms") or 0))
+
+
+def _import_datasets(
+    db: Session,
+    item: dict,
+    case: models.TestCase,
+    project_id: int,
+    user_id: int | None,
+) -> tuple[int, int]:
+    dataset_ids: dict[str, models.DataSet] = {}
+    first_ds: models.DataSet | None = None
     created_rows = 0
-    dataset_total = 0
-    for item in payload["items"]:
-        case = models.TestCase(
-            project_id=project_id, group_id=group_id,
-            name=item.get("name") or "导入用例",
-            description=item.get("description"),
-            dag_config={"nodes": item.get("nodes") or [], "edges": item.get("edges") or []},
-            env_id=env_id, created_by=user_id, updated_by=user_id)
-        db.add(case)
+    for dataset in item.get("datasets") or []:
+        ds = models.DataSet(
+            project_id=project_id, case_id=case.id, name=dataset.get("name") or "导入数据集",
+            description=dataset.get("description"), created_by=user_id, updated_by=user_id)
+        db.add(ds)
         db.flush()
-        case_ids.append(case.id)
+        dataset_ids[ds.name] = ds
+        if first_ds is None:
+            first_ds = ds
+        for row in dataset.get("rows") or []:
+            db.add(models.DataSetRow(
+                dataset_id=ds.id, row_index=row.get("row_index") or 0,
+                data=row.get("data") or {}))
+            created_rows += 1
+    bound_names: list[str] = list(item.get("bound_dataset_names") or [])
+    legacy = item.get("dataset_name")
+    if legacy and legacy not in bound_names:
+        bound_names.append(legacy)
+    bounds = [dataset_ids[name] for name in bound_names if name in dataset_ids]
+    if not bounds and first_ds:
+        bounds = [first_ds]
+    for dataset in bounds:
+        dataset.bound = True
+    return len(dataset_ids), created_rows
 
-        for n in item.get("nodes") or []:
-            cfg = n.get("config")
-            if not cfg:
-                continue  # 源库该节点无配置行，保持一致
-            snap = n.get("api_snapshot")
-            api_id = None
-            if snap and snap.get("path"):
-                api_id = api_id_by_mp.get(((snap.get("method") or "POST").upper(), snap["path"]))
-            if cfg.get("contract_template_id"):
-                warnings.append(
-                    f"用例「{item.get('name')}」节点 {n.get('id')} 的契约模板绑定不随迁移"
-                    "（已置为隐式全量字段），请在导入后按目标项目模板重绑")
-            db.add(models.CaseNodeConfig(
-                case_id=case.id, node_id=n.get("id") or "", api_id=api_id,
-                post_extract=cfg.get("post_extract") or [],
-                assertions=cfg.get("assertions") or [],
-                wait_after_ms=cfg.get("wait_after_ms") or 0))
 
-        dataset_ids: dict[str, models.DataSet] = {}
-        first_ds: models.DataSet | None = None
-        for d in item.get("datasets") or []:
-            ds = models.DataSet(
-                project_id=project_id, case_id=case.id, name=d.get("name") or "导入数据集",
-                description=d.get("description"), created_by=user_id, updated_by=user_id)
-            db.add(ds)
-            db.flush()
-            dataset_ids[ds.name] = ds
-            dataset_total += 1
-            if first_ds is None:
-                first_ds = ds
-            for r in d.get("rows") or []:
-                db.add(models.DataSetRow(
-                    dataset_id=ds.id, row_index=r.get("row_index") or 0,
-                    data=r.get("data") or {}))
-                created_rows += 1
-        # 绑定回放：导出的 bound_dataset_names 名单优先；旧包单名 dataset_name 兼容；
-        # 都缺失时绑第一个（旧导出包无绑定信息的保底口径）
-        bound_names: list[str] = list(item.get("bound_dataset_names") or [])
-        legacy = item.get("dataset_name")
-        if legacy and legacy not in bound_names:
-            bound_names.append(legacy)
-        bounds = [dataset_ids[n] for n in bound_names if n in dataset_ids]
-        if not bounds and first_ds:
-            bounds = [first_ds]
-        for b in bounds:
-            b.bound = True
+def _import_all_cases(
+    db: Session,
+    payload: dict,
+    project_id: int,
+    user_id: int | None,
+    group_id: int | None,
+    env_id: int | None,
+    api_id_by_mp: dict,
+    warnings: list[str],
+) -> tuple[list[int], int, int]:
+    case_ids: list[int] = []
+    dataset_total = 0
+    created_rows = 0
+    for item in payload["items"]:
+        case_id, datasets, rows = _import_case(
+            db, item, project_id, user_id, group_id, env_id, api_id_by_mp, warnings)
+        case_ids.append(case_id)
+        dataset_total += datasets
+        created_rows += rows
+    return case_ids, dataset_total, created_rows
 
-    db.commit()
+
+def import_cases(db: Session, payload: dict, project_id: int, user_id: int | None = None, *,
+                 group_id: int | None = None, env_id: int | None = None,
+                 dry_run: bool = False) -> dict:
+    """导入导出 v2 用例迁移包。dry_run=True 只统计不落库；否则整批单事务重建。
+
+    group_id：导入用例统一分组（None=未分组）；env_id：统一环境绑定（None=不绑定）。
+    """
+    _validate_payload(payload)
+    _validate_target(db, project_id, group_id, env_id)
+    apis, warnings = _plan_apis(db, payload, project_id)
+
+    if dry_run:
+        return _dry_run_result(db, payload, project_id, apis, warnings)
+
+    try:
+        api_id_by_mp, created_apis = _create_imported_apis(db, apis, project_id, user_id)
+        case_ids, dataset_total, created_rows = _import_all_cases(
+            db, payload, project_id, user_id, group_id, env_id, api_id_by_mp, warnings)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     return {
         "dry_run": False,
         "case_count": len(case_ids),

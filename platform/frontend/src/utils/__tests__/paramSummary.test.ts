@@ -56,9 +56,34 @@ describe('buildParamSummary', () => {
     )
   })
 
+  it('引用：缺少节点或变量时显示问号', () => {
+    expect(buildParamSummary({ source: 'ref' })).toBe('<b>?<span class="psb-dim">.</span>?</b>')
+  })
+
+  it('函数：显示注册名称，按顺序展示常量值和引用标记', () => {
+    const html = buildParamSummary({
+      source: 'func',
+      func: 'concat',
+      args: [
+        { name: 'a', kind: 'const', value: 'north' },
+        { name: 'b', kind: 'ref', node_id: 'orders', var_path: 'id' },
+      ],
+    })
+    expect(html).toBe('<b>拼接字符串</b> <span class="psb-dim">(a=north, b=ref)</span>')
+  })
+
   it('SQL：列名前带箭头，SQL 文本压成单行', () => {
     const html = buildParamSummary({ source: 'sql', sql: 'SELECT id\n  FROM t', column: 'id' })
     expect(html).toBe('<b>SQL</b> → id <span class="psb-dim">SELECT id FROM t</span>')
+  })
+
+  it('SQL：截断后按现有格式显示符号和省略号标记', () => {
+    const html = buildParamSummary({ source: 'sql', sql: 'SELECT 1\n  & 2' }, { max: 10 })
+    expect(html).toBe('<b>SQL</b> <span class="psb-dim">SELECT 1 &amp;amp;&lt;i&gt;…&lt;/i&gt;</span>')
+  })
+
+  it('未知来源：摘要为空', () => {
+    expect(buildParamSummary({ source: 'legacy' as ParamSpec['source'] })).toBe('')
   })
 
   // ===== 转义：每个入口 =====

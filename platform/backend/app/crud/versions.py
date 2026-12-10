@@ -239,6 +239,51 @@ def _referring_case_names(db: Session, project_id: int) -> list[str]:
     return sorted({n for (n,) in rows})
 
 
+def _retained_foreign_bindings(
+    db: Session,
+    project_id: int,
+    snapshot: dict,
+    api_id_map: dict,
+    template_id_map: dict,
+) -> tuple[set[int], set[int]]:
+    """找出快照中仍存在的外部接口/契约模板引用。
+
+    回滚只重建当前项目的接口和模板，因此外部资源的 ID 不会进入本地映射，
+    需要在重建节点配置时原样保留。快照可能来自旧版本，已删除或不存在的
+    外部资源会被查询过滤掉，避免恢复悬空外键。
+    """
+    api_refs = {
+        cfg.get("api_id")
+        for case in snapshot.get("cases", [])
+        for cfg in case.get("node_configs", [])
+    } - {None}
+    foreign_api_refs = api_refs - set(api_id_map)
+    kept_api_ids = {
+        resource_id
+        for (resource_id,) in db.query(models.ApiDefinition.id).filter(
+            models.ApiDefinition.id.in_(foreign_api_refs),
+            models.ApiDefinition.project_id != project_id,
+        ).all()
+    } if foreign_api_refs else set()
+
+    template_refs = {
+        cfg.get("contract_template_id")
+        for case in snapshot.get("cases", [])
+        for cfg in case.get("node_configs", [])
+    } - {None}
+    foreign_template_refs = template_refs - set(template_id_map)
+    kept_template_ids = {
+        resource_id
+        for (resource_id,) in db.query(models.ApiContractTemplate.id)
+        .join(models.ApiDefinition, models.ApiContractTemplate.api_id == models.ApiDefinition.id)
+        .filter(
+            models.ApiContractTemplate.id.in_(foreign_template_refs),
+            models.ApiDefinition.project_id != project_id,
+        ).all()
+    } if foreign_template_refs else set()
+    return kept_api_ids, kept_template_ids
+
+
 def rollback_project_version(
     db: Session,
     project: models.Project,
@@ -451,17 +496,11 @@ def rollback_project_version(
     # 回滚期间环境可能已被删除：快照里的环境 id 只在仍然存在时才恢复绑定
     existing_env_ids = {e_id for (e_id,) in db.query(models.Environment.id).all()}
 
-    # 跨系统节点引用的是其它项目的接口：回滚只重建本项目的接口，对方接口的 id 不变，原样保留。
-    # 不在本项目映射里就置空的话，回滚后跨系统节点全部「未绑定接口」。
-    snapshot_api_refs = {cfg.get("api_id") for c in snap.get("cases", [])
-                         for cfg in c.get("node_configs", [])} - {None}
-    kept_foreign_api_ids: set[int] = set()
-    outside_refs = snapshot_api_refs - set(api_id_map)
-    if outside_refs:
-        kept_foreign_api_ids = {
-            i for (i,) in db.query(models.ApiDefinition.id).filter(
-                models.ApiDefinition.id.in_(outside_refs),
-                models.ApiDefinition.project_id != project.id).all()}
+    # 跨系统节点引用的是其它项目的接口/契约模板：回滚只重建本项目资源，
+    # 对方资源的 id 不变，原样保留；已删除的外部资源则不恢复悬空引用。
+    kept_foreign_api_ids, kept_foreign_template_ids = _retained_foreign_bindings(
+        db, project.id, snap, api_id_map, template_id_map
+    )
 
     # 5. 重建用例（转换 group_id，node_configs 的 api_id 用映射转换）
     # 同时建立 name → new_case_id 映射：数据集/定时/方案成员/执行记录的归属
@@ -491,6 +530,10 @@ def rollback_project_version(
             if new_api_id is None and old_api_id in kept_foreign_api_ids:
                 new_api_id = old_api_id  # 其它项目的接口：没被重建，id 不变
             node_env_id = cfg.get("env_id")
+            old_template_id = cfg.get("contract_template_id")
+            new_template_id = template_id_map.get(old_template_id)
+            if new_template_id is None and old_template_id in kept_foreign_template_ids:
+                new_template_id = old_template_id  # 其它项目的模板：没被重建，id 不变
             db.add(models.CaseNodeConfig(
                 case_id=nc.id,
                 node_id=cfg["node_id"],
@@ -499,7 +542,7 @@ def rollback_project_version(
                 assertions=cfg.get("assertions", []),
                 wait_after_ms=cfg.get("wait_after_ms", 0) or 0,
                 env_id=node_env_id if node_env_id in existing_env_ids else None,
-                contract_template_id=template_id_map.get(cfg.get("contract_template_id")),
+                contract_template_id=new_template_id,
             ))
 
     # 5.1 重建数据集（原 id 复用 → data_set_rows.dataset_id 引用零转换）：

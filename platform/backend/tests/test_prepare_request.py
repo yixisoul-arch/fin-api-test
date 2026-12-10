@@ -412,6 +412,33 @@ class TestArrayElementEmptyAndNull:
 
 class TestFileAndHeaders:
 
+    def test_request_parts_are_assembled_without_mutating_inputs(self):
+        """完整产物组装保持 body/header/file 三部分隔离，输入模板可复用。"""
+        api = SimpleNamespace(
+            fields=[_field("payload", field_type="object"),
+                    _field("upload", field_type="file")],
+            request_template={"payload": {"keep": "template"}},
+            headers_template={"X-Template": "yes", "X-Removed": None},
+        )
+        config = _config(
+            body={
+                "payload.value": _const("row"),
+                "upload": _const("FILE-1"),
+            },
+            headers={"X-Row": _const("row-header")},
+        )
+        base_headers = {"X-Base": "base"}
+
+        parts = _run(api, config, headers=base_headers)
+
+        assert parts.body == {"payload": {"value": "row"}}
+        assert parts.headers == {
+            "X-Base": "base", "X-Template": "yes", "X-Row": "row-header"
+        }
+        assert parts.file_fields == [("upload", "FILE-1")]
+        assert api.request_template == {"payload": {"keep": "template"}}
+        assert base_headers == {"X-Base": "base"}
+
     def test_file_field_popped_from_body(self):
         """file 字段剥离出 JSON body，进入 file_fields 列表（参数值=文件 ID）"""
         api = _api([

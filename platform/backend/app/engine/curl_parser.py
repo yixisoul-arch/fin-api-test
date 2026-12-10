@@ -25,14 +25,29 @@
 import json
 import re
 import shlex
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
-# cURL 数据参数，命中其一即认为该 token 后跟请求体
-_DATA_FLAGS = {"-d", "--data", "--data-raw", "--data-binary", "--data-ascii"}
+_VALUE_OPTIONS = {
+    "-X": "method", "--request": "method",
+    "--url": "url",
+    "-H": "header", "--header": "header",
+    "-d": "data", "--data": "data", "--data-raw": "data", "--data-binary": "data", "--data-ascii": "data",
+    "-F": "form", "--form": "form",
+}
+_SWITCHES = {"--compressed", "-k", "--insecure", "-L", "--location", "-v", "--verbose", "-s", "--silent"}
 
-# cURL 表单参数（-F 'name=value' / -F 'file=@本地路径'），multipart 专用
-_FORM_FLAGS = {"-F", "--form"}
+
+@dataclass
+class _CurlOptions:
+    method: str = ""
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    body_text: str = ""
+    form_items: list[str] = field(default_factory=list)
 
 
 def _preprocess_ansi_c_quoting(text: str) -> str:
@@ -95,11 +110,54 @@ def _split_curl_commands(text: str) -> list[str]:
     return commands
 
 
-def _parse_single_curl(cmd: str) -> tuple[dict[str, Any] | None, str | None]:
-    """解析单条 cURL 命令为预览项。
+def _looks_like_unknown_option_value(value: str) -> bool:
+    # 未知选项可能带参数，普通 URL 和下一个选项不能被吞掉。
+    return not value.startswith("-") and not _looks_like_url(value)
 
-    返回 (preview, error_msg)。解析失败时 preview=None。
-    """
+
+def _option_values(tokens: list[str]) -> Iterator[tuple[str, str]]:
+    """读出支持的选项及其值，并将裸 URL 视为 URL 选项。"""
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        option = _VALUE_OPTIONS.get(token)
+        if option is not None:
+            if i < len(tokens):
+                yield option, tokens[i]
+                i += 1
+            continue
+        if token in _SWITCHES:
+            continue
+        if token.startswith("-"):
+            if "=" not in token and i < len(tokens) and _looks_like_unknown_option_value(tokens[i]):
+                i += 1
+            continue
+        yield "url", token
+
+
+def _parse_options(tokens: list[str]) -> _CurlOptions:
+    options = _CurlOptions()
+    for name, value in _option_values(tokens):
+        if name == "method":
+            options.method = value.upper()
+        elif name == "url" and not options.url:
+            candidate = _clean_url(value)
+            if _looks_like_url(candidate):
+                options.url = candidate
+        elif name == "header":
+            key, colon, header_value = value.partition(":")
+            if colon:
+                options.headers[key.strip()] = header_value.strip()
+        elif name == "data":
+            options.body_text = value
+        elif name == "form":
+            options.form_items.append(value)
+    return options
+
+
+def _parse_single_curl(cmd: str) -> tuple[dict[str, Any] | None, str | None]:
+    """解析单条 cURL 命令为预览项。"""
     try:
         tokens = shlex.split(_preprocess_ansi_c_quoting(cmd), posix=True)
     except ValueError as e:
@@ -108,178 +166,36 @@ def _parse_single_curl(cmd: str) -> tuple[dict[str, Any] | None, str | None]:
     if not tokens or tokens[0].lower() != "curl":
         return None, "非 cURL 命令（不以 curl 开头）"
 
-    method = ""
-    url = ""
-    headers: dict[str, str] = {}
-    body_text = ""
-    form_items: list[str] = []
-
-    i = 1
-    while i < len(tokens):
-        tok = tokens[i]
-
-        if tok in ("-X", "--request"):
-            if i + 1 < len(tokens):
-                method = tokens[i + 1].upper()
-                i += 2
-                continue
-        elif tok in ("--url",):
-            # --url 'https://...' 显式指定 URL（清洗反引号残留并校验合法性）
-            if i + 1 < len(tokens):
-                candidate = _clean_url(tokens[i + 1])
-                if not url and _looks_like_url(candidate):
-                    url = candidate
-                i += 2
-                continue
-        elif tok in ("-H", "--header"):
-            if i + 1 < len(tokens):
-                header_val = tokens[i + 1]
-                # Header 形如 "Content-Type: application/json"
-                if ":" in header_val:
-                    k, v = header_val.split(":", 1)
-                    headers[k.strip()] = v.strip()
-                i += 2
-                continue
-        elif tok in _DATA_FLAGS:
-            if i + 1 < len(tokens):
-                body_text = tokens[i + 1]
-                i += 2
-                continue
-        elif tok in _FORM_FLAGS:
-            # -F 'name=value' / -F 'file=@本地路径'
-            if i + 1 < len(tokens):
-                form_items.append(tokens[i + 1])
-                i += 2
-                continue
-        elif tok in ("--compressed", "-k", "--insecure", "-L", "--location", "-v", "--verbose", "-s", "--silent"):
-            # 常见无参数标志，跳过
-            i += 1
-            continue
-        elif tok.startswith("-"):
-            # 未知参数，尝试跳过其后的值（如果是 -Xxx=value 形式则单 token）
-            if "=" in tok:
-                i += 1
-            elif i + 1 < len(tokens) and not tokens[i + 1].startswith("-") and not _looks_like_url(tokens[i + 1]):
-                i += 2
-            else:
-                i += 1
-            continue
-        else:
-            # 非 flag token → 视为 URL（取第一个；清洗反引号残留后校验）
-            if not url:
-                candidate = _clean_url(tok)
-                if _looks_like_url(candidate):
-                    url = candidate
-
-        i += 1
-
-    if not url:
+    options = _parse_options(tokens[1:])
+    if not options.url:
         return None, "未识别到 URL"
 
-    # 方法缺省推断：有 body 或 -F 表单项默认 POST，否则 GET
-    if not method:
-        method = "POST" if body_text or form_items else "GET"
-
+    method = options.method or ("POST" if options.body_text or options.form_items else "GET")
     if method in _SKIP_METHODS:
         return None, f"跳过非业务方法 {method}"
 
-    # 解析 URL
-    parsed = urlparse(url)
+    parsed = urlparse(options.url)
     path = parsed.path or "/"
     if not path.startswith("/"):
         path = "/" + path
 
-    # query 参数
-    fields: list[dict[str, Any]] = []
-    seen_keys: set = set()
-    if parsed.query:
-        for name, values in parse_qs(parsed.query, keep_blank_values=True).items():
-            if name in seen_keys:
-                continue
-            # parse_qs 返回 list，取第一个值
-            value = values[0] if values else ""
-            fields.append({
-                "key": name,
-                "field_type": "string",
-                "default_value": str(value),
-                "in": "query",
-                "required": False,
-            })
-            seen_keys.add(name)
-
-    # 请求体字段
-    is_array_body = False
-    content_type = ""
-    for hk, hv in headers.items():
-        if hk.lower() == "content-type":
-            content_type = hv
-            break
-    # 无 Content-Type 头但有 body，默认尝试按 JSON 解析
-    if body_text or form_items:
-        ct_lower = content_type.lower()
-        if "multipart" in ct_lower or form_items:
-            # multipart/form-data：Chrome「Copy as cURL」把完整报文放进 --data-raw，
-            # 按 boundary 拆 part；-F 表单项另行合并。Content-Type 缺省时补全
-            _parse_multipart_body(body_text, content_type, fields, seen_keys)
-            for item in form_items:
-                name, eq, value = item.partition("=")
-                if not eq or not name or name in seen_keys:
-                    continue
-                if value.startswith("@"):
-                    # -F 'file=@报关单.pdf'：文件上传字段（默认值留空，运行时从文件中心选）
-                    fields.append({
-                        "key": name,
-                        "field_type": "file",
-                        "default_value": "",
-                        "in": "body",
-                        "required": False,
-                    })
-                else:
-                    fields.append({
-                        "key": name,
-                        "field_type": "string",
-                        "default_value": value,
-                        "in": "body",
-                        "required": False,
-                    })
-                seen_keys.add(name)
-            if not content_type:
-                content_type = "multipart/form-data"
-        elif "urlencoded" in ct_lower:
-            # application/x-www-form-urlencoded：按 a=1&b=2 拆解为 body 字段（键值均 URL 解码）
-            for name, values in parse_qs(body_text, keep_blank_values=True).items():
-                if name in seen_keys:
-                    continue
-                value = values[0] if values else ""
-                fields.append({
-                    "key": name,
-                    "field_type": "string",
-                    "default_value": str(value),
-                    "in": "body",
-                    "required": False,
-                })
-                seen_keys.add(name)
-        elif "json" in ct_lower or not content_type:
-            try:
-                body = json.loads(body_text)
-                if isinstance(body, list) and body:
-                    is_array_body = True
-                    first_item = body[0] if isinstance(body[0], dict) else {}
-                    _extract_body_fields(first_item, fields, seen_keys)
-                elif isinstance(body, dict):
-                    _extract_body_fields(body, fields, seen_keys)
-                # 解析成功后补全 content_type
-                if not content_type:
-                    content_type = "application/json"
-            except (json.JSONDecodeError, ValueError):
-                # 非 JSON body（如 form-urlencoded），不提取字段
-                if not content_type:
-                    content_type = "text/plain"
+    content_type = next(
+        (value for key, value in options.headers.items() if key.lower() == "content-type"),
+        "",
+    )
+    body_fields, is_array_body, content_type = _parse_body_fields(options, content_type)
+    # 同名字段按 query、正文、表单选项的顺序保留首项。
+    fields_by_key: dict[str, dict[str, Any]] = {}
+    for item in _urlencoded_fields(parsed.query, location="query"):
+        fields_by_key[item["key"]] = item
+    for item in body_fields:
+        fields_by_key.setdefault(item["key"], item)
+    fields = list(fields_by_key.values())
 
     preview = {
         "method": method,
         "path": path,
-        "url": url,
+        "url": options.url,
         "name": path,
         "field_count": len(fields),
         "fields": fields,
@@ -303,8 +219,7 @@ def _unescape_newlines(text: str) -> str:
     return text.replace("\\r\\n", "\r\n").replace("\\n", "\n").replace("\\r", "\r")
 
 
-def _parse_multipart_body(body_text: str, content_type: str,
-                          fields: list[dict[str, Any]], seen_keys: set) -> None:
+def _parse_multipart_body(body_text: str, content_type: str) -> Iterator[dict[str, Any]]:
     """解析 multipart/form-data 请求体（Chrome「Copy as cURL」的 --data-raw 完整报文）。
 
     文本 part 提取为 string 字段（实际值作默认值）；带 filename 的 part 是文件，
@@ -335,17 +250,68 @@ def _parse_multipart_body(body_text: str, content_type: str,
             "",
         )
         name_m = re.search(r'name="([^"]*)"', disposition)
-        if not name_m or name_m.group(1) in seen_keys:
+        if not name_m:
             continue
         is_file = 'filename="' in disposition
-        fields.append({
-            "key": name_m.group(1),
-            "field_type": "file" if is_file else "string",
-            "default_value": "" if is_file else value.rstrip("\r\n"),
-            "in": "body",
-            "required": False,
-        })
-        seen_keys.add(name_m.group(1))
+        yield _make_field(
+            name_m.group(1), "" if is_file else value.rstrip("\r\n"),
+            field_type="file" if is_file else "string",
+        )
+
+
+def _parse_form_items(form_items: list[str]) -> Iterator[dict[str, Any]]:
+    for item in form_items:
+        name, eq, value = item.partition("=")
+        if not eq or not name:
+            continue
+        if value.startswith("@"):
+            # 文件运行时从文件中心选，导入时不记录本地路径。
+            yield _make_field(name, "", field_type="file")
+        else:
+            yield _make_field(name, value)
+
+
+def _make_field(key: str, default_value: str, *, location: str = "body", field_type: str = "string") -> dict[str, Any]:
+    return {
+        "key": key,
+        "field_type": field_type,
+        "default_value": default_value,
+        "in": location,
+        "required": False,
+    }
+
+
+def _urlencoded_fields(text: str, *, location: str) -> Iterator[dict[str, Any]]:
+    for key, values in parse_qs(text, keep_blank_values=True).items():
+        yield _make_field(key, values[0], location=location)
+
+
+def _parse_body_fields(options: _CurlOptions, content_type: str) -> tuple[Iterable[dict[str, Any]], bool, str]:
+    body_text = options.body_text
+    if not body_text and not options.form_items:
+        return (), False, content_type
+
+    normalized = content_type.lower()
+    if "multipart" in normalized or options.form_items:
+        multipart_fields = _parse_multipart_body(body_text, content_type)
+        return chain(multipart_fields, _parse_form_items(options.form_items)), False, content_type or "multipart/form-data"
+    if "urlencoded" in normalized:
+        return _urlencoded_fields(body_text, location="body"), False, content_type
+    if "json" in normalized or not content_type:
+        return _parse_json_body(body_text, content_type)
+    return (), False, content_type
+
+
+def _parse_json_body(body_text: str, content_type: str) -> tuple[list[dict[str, Any]], bool, str]:
+    try:
+        body = json.loads(body_text)
+        is_array = isinstance(body, list) and bool(body)
+        if is_array:
+            body = body[0]
+        fields = _extract_body_fields(body) if isinstance(body, dict) else []
+        return fields, is_array, content_type or "application/json"
+    except ValueError:
+        return [], False, content_type or "text/plain"
 
 
 def _infer_field_type(value: Any) -> str:
@@ -354,13 +320,11 @@ def _infer_field_type(value: Any) -> str:
         return "bool"
     if isinstance(value, int):
         return "int"
-    if isinstance(value, float):
-        return "string"  # 金额等用 string 避免精度问题
     if isinstance(value, list):
         return "array"
     if isinstance(value, dict):
         return "object"
-    return "string"
+    return "string"  # 金额等浮点值也用 string，避免精度问题。
 
 
 def _coerce_default_value(value: Any, field_type: str) -> str:
@@ -372,21 +336,14 @@ def _coerce_default_value(value: Any, field_type: str) -> str:
     return str(value)
 
 
-def _extract_body_fields(body: dict[str, Any], fields: list[dict[str, Any]], seen_keys: set):
+def _extract_body_fields(body: dict[str, Any]) -> list[dict[str, Any]]:
     """从请求体 dict 提取顶层字段"""
+    fields = []
     for key, value in body.items():
-        if key in seen_keys:
-            continue
         field_type = _infer_field_type(value)
         default_value = _coerce_default_value(value, field_type)
-        fields.append({
-            "key": key,
-            "field_type": field_type,
-            "default_value": default_value,
-            "in": "body",
-            "required": False,
-        })
-        seen_keys.add(key)
+        fields.append(_make_field(key, default_value, field_type=field_type))
+    return fields
 
 
 def parse_curl_to_previews(text: str) -> tuple[list[dict[str, Any]], list[str]]:

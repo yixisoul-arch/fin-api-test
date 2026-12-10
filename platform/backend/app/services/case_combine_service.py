@@ -14,6 +14,7 @@
 """
 import re
 from copy import deepcopy
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -75,6 +76,56 @@ def _entry_exit_ids(dag_config: dict) -> tuple[set, set]:
     exits = {n for n in nodes if n not in has_out}
     return entries, exits
 
+
+def _build_combined_segment(case, x_offset: int, source_id: int) -> dict[str, Any]:
+    """构建一个源用例在组合结果中的图和节点配置。"""
+    cfg = case.dag_config or {"nodes": [], "edges": []}
+    prefix = f"c{source_id}_"
+    id_map: dict[str, str] = {}
+    nodes: list[dict] = []
+    for node in cfg.get("nodes", []):
+        new_id = prefix + str(node["id"])
+        id_map[node["id"]] = new_id
+        position = deepcopy(node.get("position") or {"x": 0, "y": 0})
+        position["x"] = (position.get("x") or 0) + x_offset
+        nodes.append({
+            "id": new_id,
+            "position": position,
+            "data": deepcopy(node.get("data") or {}),
+        })
+
+    edges = [{
+        "id": f"e_{id_map[edge['source']]}_{id_map[edge['target']]}",
+        "source": id_map[edge["source"]],
+        "target": id_map[edge["target"]],
+    } for edge in cfg.get("edges", [])]
+
+    config_map = {nc.node_id: nc for nc in (case.node_configs or [])}
+    config_payloads = []
+    for old_id, new_id in id_map.items():
+        config = config_map.get(old_id)
+        if config:
+            config_payloads.append({
+                "node_id": new_id,
+                "api_id": config.api_id,
+                "post_extract": deepcopy(config.post_extract or []),
+                "assertions": deepcopy(config.assertions or []),
+                "wait_after_ms": config.wait_after_ms or 0,
+                "env_id": getattr(config, "env_id", None),
+                "contract_template_id": getattr(config, "contract_template_id", None),
+            })
+
+    entries, exits = _entry_exit_ids(cfg)
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "config_payloads": config_payloads,
+        "id_map": id_map,
+        "entries": {id_map[node_id] for node_id in entries if node_id in id_map},
+        "exits": {id_map[node_id] for node_id in exits if node_id in id_map},
+    }
+
+
 def combine_cases(db: Session, case_ids: list[int], name: str, group_id: int | None, user_id: int) -> models.TestCase:
     """按 case_ids 顺序拼接为新用例（复制式），返回已落库的新用例。"""
     if len(case_ids) < 2:
@@ -93,7 +144,7 @@ def combine_cases(db: Session, case_ids: list[int], name: str, group_id: int | N
     x_offset = 0  # 段间距：每段右移 420px，视觉分段
     project_id: int | None = None
 
-    for idx, cid in enumerate(case_ids):
+    for cid in case_ids:
         case = crud.get_testcase(db, cid)
         if not case:
             raise ValueError(f"用例不存在: {cid}")
@@ -101,64 +152,36 @@ def combine_cases(db: Session, case_ids: list[int], name: str, group_id: int | N
             project_id = case.project_id
         elif case.project_id != project_id:
             raise ValueError(f"用例 #{cid} 与其他用例不属于同一项目，无法组合")
-        cfg = case.dag_config or {"nodes": [], "edges": []}
-        prefix = f"c{cid}_"
-        id_map: dict[str, str] = {}
-        seg_nodes: list[dict] = []
-        for n in cfg.get("nodes", []):
-            new_id = prefix + str(n["id"])
-            id_map[n["id"]] = new_id
-            pos = deepcopy(n.get("position") or {"x": 0, "y": 0})
-            pos["x"] = (pos.get("x") or 0) + x_offset
-            data = deepcopy(n.get("data") or {})
-            seg_nodes.append({"id": new_id, "position": pos, "data": data})
-        new_nodes.extend(seg_nodes)
-
-        for e in cfg.get("edges", []):
-            new_edges.append({
-                "id": f"e_{id_map[e['source']]}_{id_map[e['target']]}",
-                "source": id_map[e["source"]], "target": id_map[e["target"]],
-            })
-
-        cfg_map = {nc.node_id: nc for nc in (case.node_configs or [])}
-        for old_id, new_id in id_map.items():
-            nc = cfg_map.get(old_id)
-            if nc:
-                # 节点级环境绑定与契约模板绑定随节点结构配置一起搬：
-                # 漏掉的话跨系统节点会回落到用例环境，请求打到错误的系统
-                config_payloads.append({
-                    "node_id": new_id, "api_id": nc.api_id,
-                    "post_extract": deepcopy(nc.post_extract or []),
-                    "assertions": deepcopy(nc.assertions or []),
-                    "wait_after_ms": nc.wait_after_ms or 0,
-                    "env_id": getattr(nc, "env_id", None),
-                    "contract_template_id": getattr(nc, "contract_template_id", None),
-                })
+        segment = _build_combined_segment(case, x_offset, cid)
+        new_nodes.extend(segment["nodes"])
+        new_edges.extend(segment["edges"])
+        config_payloads.extend(segment["config_payloads"])
 
         # 源各 bound 数据集行的 per-node 入参配置：节点 ID 重映射（段间引用可跨段成立）
         from . import dataset_service
         for j, src_ds in enumerate(crud.list_bound_datasets(db, case.id)):
             src_nodes = dataset_service.node_configs(dataset_service.row_data(src_ds))
-            remapped = {id_map[k]: deepcopy(v) for k, v in src_nodes.items() if k in id_map}
+            remapped = {
+                segment["id_map"][k]: deepcopy(v)
+                for k, v in src_nodes.items()
+                if k in segment["id_map"]
+            }
             # 段内引用的节点 ID 同步重映射（spec ref / func arg / sql 占位）
-            remapped = _remap_node_refs(remapped, id_map)
+            remapped = _remap_node_refs(remapped, segment["id_map"])
             while len(scenes) <= j:
                 scenes.append({})
             scenes[j].update(remapped)
 
         # 段间串接：上一段所有出口 → 本段所有入口
         if prev_exits is not None:
-            entries, _ = _entry_exit_ids(cfg)
-            mapped_entries = {id_map[e] for e in entries if e in id_map}
             for s in prev_exits:
-                for t in mapped_entries:
+                for t in segment["entries"]:
                     new_edges.append({"id": f"e_join_{s}_{t}", "source": s, "target": t})
 
-        _, exits = _entry_exit_ids(cfg)
-        prev_exits = {id_map[e] for e in exits if e in id_map}
+        prev_exits = segment["exits"]
         x_offset += 420
 
-    data = {
+    data: dict[str, Any] = {
         "project_id": project_id,
         "name": name,
         "group_id": group_id,

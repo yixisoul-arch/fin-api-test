@@ -40,35 +40,52 @@ function stringifyValue(v: unknown): string {
   return String(v)
 }
 
+function truncateHtml(text: string, max: number): string {
+  return text.length > max ? escapeHtml(text.slice(0, max)) + '<i>…</i>' : escapeHtml(text)
+}
+
+const dim = (text: string): string => `<span class="psb-dim">${escapeHtml(text)}</span>`
+const bold = (html: string): string => `<b>${html}</b>`
+
+function renderConstant(spec: ParamSpec, opts: ParamSummaryOptions, max: number): string {
+  const value = spec.value
+  if (value === '' || value === null || value === undefined) return dim('（空）')
+  const text = typeof value === 'object' && opts.containerText
+    ? opts.containerText(value)
+    : stringifyValue(value)
+  const preview = truncateHtml(text, max)
+  return opts.fileField ? `${dim('文件')}${bold('#' + preview)}` : preview
+}
+
+function renderReference(spec: ParamSpec, opts: ParamSummaryOptions, max: number): string {
+  const node = opts.refLabels?.[spec.node_id || ''] || spec.node_id || '?'
+  const path = spec.var_path || '?'
+  const arrayLabel = spec.as_array ? ` ${dim('[包数组]')}` : ''
+  return `${bold(truncateHtml(node, max) + dim('.') + truncateHtml(path, max))}${arrayLabel}`
+}
+
+function renderFunction(spec: ParamSpec, max: number): string {
+  const label = funcMeta(spec.func || '')?.label || spec.func || '?'
+  const args = (spec.args || [])
+    .map((arg) => `${arg.name}=${arg.kind === 'ref' ? 'ref' : stringifyValue(arg.value)}`)
+    .join(', ')
+  return `${bold(truncateHtml(label, max))} ${dim(`(${args})`)}`
+}
+
+function renderSql(spec: ParamSpec, max: number): string {
+  const column = spec.column ? ` → ${escapeHtml(spec.column)}` : ''
+  const query = (spec.sql || '').replace(/\s+/g, ' ')
+  // SQL 摘要历史上将截断后的片段再作为文本显示。
+  return `${bold('SQL')}${column} ${dim(truncateHtml(query, max))}`
+}
+
 export function buildParamSummary(spec: ParamSpec, opts: ParamSummaryOptions = {}): string {
   const max = opts.max ?? SUMMARY_MAX
-  const cut = (t: string): string => (t.length > max ? escapeHtml(t.slice(0, max)) + '<i>…</i>' : escapeHtml(t))
-  const dim = (text: string): string => `<span class="psb-dim">${escapeHtml(text)}</span>`
-  const bold = (inner: string): string => `<b>${inner}</b>`
-
-  if (spec.source === 'constant') {
-    const v = spec.value
-    if (v === '' || v === null || v === undefined) return dim('（空）')
-    const text = typeof v === 'object' ? (opts.containerText ? opts.containerText(v) : stringifyValue(v)) : stringifyValue(v)
-    if (opts.fileField) return `${dim('文件')}${bold('#' + cut(text))}`
-    return cut(text)
+  switch (spec.source) {
+    case 'constant': return renderConstant(spec, opts, max)
+    case 'ref': return renderReference(spec, opts, max)
+    case 'func': return renderFunction(spec, max)
+    case 'sql': return renderSql(spec, max)
+    default: return ''
   }
-  if (spec.source === 'ref') {
-    const who = opts.refLabels?.[spec.node_id || ''] || spec.node_id || '?'
-    const arr = spec.as_array ? ` ${dim('[包数组]')}` : ''
-    return `${bold(cut(who) + dim('.') + cut(spec.var_path || '?'))}${arr}`
-  }
-  if (spec.source === 'func') {
-    // 注册表里的 label 是我们自己的文案，函数名与入参是用户数据：一并转义
-    const label = funcMeta(spec.func || '')?.label || spec.func || '?'
-    const args = (spec.args || [])
-      .map((a) => (a.kind === 'ref' ? `${a.name}=ref` : `${a.name}=${stringifyValue(a.value)}`))
-      .join(', ')
-    return `${bold(cut(label))} ${dim(`(${args})`)}`
-  }
-  if (spec.source === 'sql') {
-    const col = spec.column ? ` → ${escapeHtml(spec.column)}` : ''
-    return `${bold('SQL')}${col} ${dim(cut((spec.sql || '').replace(/\s+/g, ' ')))}`
-  }
-  return ''
 }

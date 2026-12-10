@@ -204,62 +204,67 @@ class AssertionEngine:
             except Exception as e:
                 actual = f"DB Error: {e}"
                 return self._pack(False, rule_type, actual, rule.get("expected"), message or f"SQL执行异常: {e}")
-        if rule_type == "db_query_equals":
-            # 支持 field 参数：从第一行取指定字段的标量值与 expected 比较
-            field = rule.get("field")
-            if rows:
-                first = rows[0]
-                if isinstance(first, dict) and field:
-                    actual = first.get(field)
-                elif isinstance(first, dict):
-                    # 未指定 field → 取第一行第一列
-                    actual = next(iter(first.values())) if first else None
-                else:
-                    actual = first
-            expected, err = self._eval_expected(rule, "assertion:db_query_equals.expected")
-            if err:
-                return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            return self._pack(self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 期望 {expected}, 实际 {actual}")
-        if rule_type == "db_query_not_equals":
-            # DB 字段不等于期望值（对应代码里的 not_equal）
-            field = rule.get("field")
-            if rows:
-                first = rows[0]
-                if isinstance(first, dict) and field:
-                    actual = first.get(field)
-                elif isinstance(first, dict):
-                    actual = next(iter(first.values())) if first else None
-                else:
-                    actual = first
-            expected, err = self._eval_expected(rule, "assertion:db_query_not_equals.expected")
-            if err:
-                return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            return self._pack(not self._loose_equals(actual, expected), rule_type, actual, expected, message or f"DB字段 {field or ''} 不应等于 {expected}, 实际 {actual}")
+        if rule_type in ("db_query_equals", "db_query_not_equals"):
+            return self._eval_db_value(rows, rule_type, rule, message)
         if rule_type == "db_query_not_empty":
-            passed = bool(rows)
-            return self._pack(passed, rule_type, rows, "not_empty", message)
-        if rule_type == "db_query_count_equals":
-            actual = len(rows) if rows else 0
-            expected, err = self._eval_expected(rule, "assertion:db_query_count_equals.expected")
-            if err:
-                return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            expected = self._to_count(expected)
-            return self._pack(actual == expected, rule_type, actual, expected, message or f"查询行数期望 {expected}, 实际 {actual}")
-        if rule_type == "db_query_count_greater_than":
-            actual = len(rows) if rows else 0
-            expected, err = self._eval_expected(rule, "assertion:db_query_count_greater_than.expected")
-            if err:
-                return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            expected = self._to_count(expected)
-            return self._pack(actual > expected, rule_type, actual, expected, message or f"查询行数期望 > {expected}, 实际 {actual}")
-        if rule_type == "db_query_count_less_than":
-            actual = len(rows) if rows else 0
-            expected, err = self._eval_expected(rule, "assertion:db_query_count_less_than.expected")
-            if err:
-                return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
-            expected = self._to_count(expected)
-            return self._pack(actual < expected, rule_type, actual, expected, message or f"查询行数期望 < {expected}, 实际 {actual}")
+            return self._pack(bool(rows), rule_type, rows, "not_empty", message)
+        if rule_type in (
+            "db_query_count_equals",
+            "db_query_count_greater_than",
+            "db_query_count_less_than",
+        ):
+            return self._eval_db_count(rows, rule_type, rule, message)
         return self._pack(False, rule_type, None, None, "未知DB断言")
+
+    def _eval_db_value(self, rows: list | None, rule_type: str, rule: dict, message: str) -> dict:
+        """比较查询首行的指定字段，统一 equals / not_equals 的取值和错误处理。"""
+        field = rule.get("field")
+        actual = self._first_row_value(rows, field)
+        expected, err = self._eval_expected(rule, f"assertion:{rule_type}.expected")
+        if err:
+            return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
+        matches = self._loose_equals(actual, expected)
+        if rule_type == "db_query_not_equals":
+            matches = not matches
+        relation = "不应等于" if rule_type == "db_query_not_equals" else "期望"
+        return self._pack(
+            matches,
+            rule_type,
+            actual,
+            expected,
+            message or f"DB字段 {field or ''} {relation} {expected}, 实际 {actual}",
+        )
+
+    def _eval_db_count(self, rows: list | None, rule_type: str, rule: dict, message: str) -> dict:
+        """比较查询行数；操作符和文案集中在此处，避免三份分支漂移。"""
+        actual = len(rows) if rows else 0
+        expected, err = self._eval_expected(rule, f"assertion:{rule_type}.expected")
+        if err:
+            return self._pack(False, rule_type, actual, None, (message or "") + f" [{err}]")
+        expected = self._to_count(expected)
+        operators = {
+            "db_query_count_equals": (actual == expected, ""),
+            "db_query_count_greater_than": (actual > expected, "> "),
+            "db_query_count_less_than": (actual < expected, "< "),
+        }
+        passed, symbol = operators[rule_type]
+        return self._pack(
+            passed,
+            rule_type,
+            actual,
+            expected,
+            message or f"查询行数期望 {symbol}{expected}, 实际 {actual}",
+        )
+
+    @staticmethod
+    def _first_row_value(rows: list | None, field: str | None) -> Any:
+        """从查询结果首行取指定字段；未指定字段时取首列。"""
+        if not rows:
+            return None
+        first = rows[0]
+        if isinstance(first, dict):
+            return first.get(field) if field else next(iter(first.values()), None)
+        return first
 
     @staticmethod
     def _to_count(v: Any) -> int:
@@ -315,14 +320,7 @@ class AssertionEngine:
         if self.db_client:
             try:
                 rows = self.db_client.query(sql)
-                if rows:
-                    first = rows[0]
-                    if isinstance(first, dict) and field:
-                        db_value = first.get(field)
-                    elif isinstance(first, dict):
-                        db_value = next(iter(first.values())) if first else None
-                    else:
-                        db_value = first
+                db_value = self._first_row_value(rows, field)
             except Exception as e:
                 return self._pack(False, "db_vs_jsonpath_equals", f"DB Error: {e}", None, message or f"SQL执行异常: {e}")
 
@@ -386,7 +384,10 @@ class AssertionEngine:
 
         # 惰性导入：cipher_service 在 services 包，services.replay_service 反向引用本引擎，
         # 顶层互转会成环；验签是可选能力，惰性导入顺带让无加密场景零开销
-        from ..services.cipher_service import canonicalize_callback, verify_callback_sign
+        from ..services.cipher_service import (
+            canonicalize_callback,
+            verify_callback_sign,
+        )
         try:
             canonical, _ = canonicalize_callback(target)
             passed = verify_callback_sign(target, sign, public_material)

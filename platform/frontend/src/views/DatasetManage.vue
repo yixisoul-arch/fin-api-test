@@ -218,6 +218,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CaretRight, Document, Grid, Plus, WarningFilled } from '@element-plus/icons-vue'
 import { datasetApi, caseApi, caseGroupApi, apiApi, type DataSet, type DatasetParamsView, type DatasetNodeView, type ApiContractTemplate, type NodeParams, type ParamSpec, type TestCase, type CaseGroup } from '@/api'
+import { createDatasetLastAccess, type DatasetCaseMemory, type DatasetSlotMemory } from '@/composables/useDatasetLastAccess'
 import { useGroupTree, expandStorageKey, type GroupTreeNode } from '@/composables/useGroupTree'
 import { buildRefGroups, type RefGraphCtx } from '@/composables/useRefGroups'
 import { useAppStore } from '@/stores'
@@ -228,6 +229,7 @@ import NodeParamsTable from '@/components/NodeParamsTable.vue'
 import type { RefVarGroup } from '@/components/VarRefSelect.vue'
 
 const store = useAppStore()
+const lastAccess = createDatasetLastAccess(() => localStorage)
 const cases = ref<TestCase[]>([])
 const groups = ref<CaseGroup[]>([])
 const datasets = ref<DataSet[]>([])
@@ -635,52 +637,21 @@ function selectCaseById(id: number) {
 // → v3 槽内按用例嵌套 {caseId, cases: {caseId: {datasetId, nodeId}}}。
 // v3 动因（2026-10-29 线上实测）：v2 整槽只存一份数据集，切到别的用例即被覆盖，
 // 切回时槽内 id 不属于本用例 → 回落列表首项（应付关联应收核销切回变高世阳test）。
-const LAST_KEY = 'fin_dataset_last'
-type CaseMem = { datasetId?: number; nodeId?: string }
-type SlotMem = { caseId?: number; cases?: Record<string, CaseMem> }
-
 function lastSlotKey(): string {
   return `${store.user?.username ?? ''}|${store.currentProjectId ?? ''}`
 }
-/** v2 扁平槽（整槽一份）折叠成 v3 按用例嵌套；v3 原样放行 */
-function foldSlot(slot: unknown): SlotMem {
-  if (!slot || typeof slot !== 'object') return {}
-  const s = slot as Record<string, unknown>
-  if (s.cases && typeof s.cases === 'object') return s as SlotMem
-  if (typeof s.caseId !== 'number') return {}
-  if (s.datasetId === undefined) return { caseId: s.caseId }
-  return { caseId: s.caseId, cases: { [String(s.caseId)]: { datasetId: s.datasetId as number, nodeId: s.nodeId as string | undefined } } }
-}
-function readSlot(): SlotMem {
-  try {
-    const raw = JSON.parse(localStorage.getItem(LAST_KEY) || '{}')
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-    // v1 顶层单槽迁移读取：仅当项目匹配时沿用
-    if (raw.projectId !== undefined) {
-      return raw.projectId === store.currentProjectId ? foldSlot(raw) : {}
-    }
-    return foldSlot(raw.slots?.[lastSlotKey()])
-  } catch { return {} }
+function readSlot(): DatasetSlotMemory {
+  return lastAccess.readSlot(lastSlotKey(), store.currentProjectId)
 }
 /** 某用例的上次访问记忆（数据集 + 其节点 tab），跨用例互不覆盖 */
-function caseMemOf(caseId: number | null | undefined): CaseMem {
-  if (!caseId) return {}
-  const mem = readSlot().cases?.[String(caseId)]
-  return mem && typeof mem === 'object' ? mem : {}
+function caseMemOf(caseId: number | null | undefined): DatasetCaseMemory {
+  return lastAccess.caseAccess(lastSlotKey(), store.currentProjectId, caseId)
 }
 function writeLast() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(LAST_KEY) || '{}')
-    const slots = raw?.slots && typeof raw.slots === 'object' ? raw.slots : {}
-    const prev = foldSlot(slots[lastSlotKey()])
-    const cid = currentCase.value?.id
-    const cases: Record<string, CaseMem> = { ...(prev.cases || {}) }
-    if (cid !== undefined) {
-      cases[String(cid)] = { datasetId: current.value?.id, nodeId: activeNodeId.value }
-    }
-    slots[lastSlotKey()] = { caseId: cid, cases }
-    localStorage.setItem(LAST_KEY, JSON.stringify({ slots }))
-  } catch { /* 存储失败忽略 */ }
+  lastAccess.write(lastSlotKey(), currentCase.value?.id, {
+    datasetId: current.value?.id,
+    nodeId: activeNodeId.value,
+  })
 }
 
 function caseDatasetCount(caseId: number) {

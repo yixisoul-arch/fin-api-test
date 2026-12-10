@@ -153,6 +153,42 @@ class TestParseCurlToPreviews:
         assert len(errors) == 0
         assert previews[0]["path"] == "/api/list"
 
+    def test_repeated_values_keep_last_method_and_data_but_first_url(self):
+        text = ("curl --request DELETE -X put 'https://example.test/first' "
+                "--url 'https://example.test/second' -d '{\"old\":1}' --data-raw '{\"new\":2}'")
+        previews, errors = parse_curl_to_previews(text)
+
+        assert errors == []
+        assert previews[0]["method"] == "PUT"
+        assert previews[0]["path"] == "/first"
+        assert [(f["key"], f["default_value"]) for f in previews[0]["fields"]] == [("new", "2")]
+
+    def test_unknown_value_flag_does_not_consume_url(self):
+        text = "curl --unknown ordinary --other 'https://example.test/kept'"
+        previews, errors = parse_curl_to_previews(text)
+
+        assert errors == []
+        assert previews[0]["path"] == "/kept"
+
+    def test_query_fields_win_against_urlencoded_fields_and_use_first_value(self):
+        text = ("curl 'https://example.test/items?shared=first&shared=second&empty=' "
+                "-H 'Content-Type: application/x-www-form-urlencoded' -d 'shared=body&item=3&item=4'")
+        previews, errors = parse_curl_to_previews(text)
+
+        assert errors == []
+        assert [(f["key"], f["in"], f["default_value"]) for f in previews[0]["fields"]] == [
+            ("shared", "query", "first"), ("empty", "query", ""), ("item", "body", "3"),
+        ]
+
+    def test_content_type_uses_first_header_spelling_and_last_value_for_it(self):
+        text = ("curl 'https://example.test/items' -H 'Content-Type: text/plain' "
+                "-H 'content-type: text/plain' -H 'Content-Type: application/json' -d '{\"count\":2}'")
+        previews, errors = parse_curl_to_previews(text)
+
+        assert errors == []
+        assert previews[0]["content_type"] == "application/json"
+        assert [f["key"] for f in previews[0]["fields"]] == ["count"]
+
 
 class TestImportContentTypePersisted:
     """导入落库：curl 声明的 Content-Type 必须进接口 headers_template——
@@ -296,3 +332,12 @@ class TestMultipartFormdata:
         assert len(errors) == 0
         field_map = {f["key"]: f for f in previews[0]["fields"]}
         assert field_map["a"]["default_value"] == "1"
+
+    def test_multipart_fields_precede_form_flags_but_follow_query(self):
+        text = r"""curl 'https://example.test/upload?shared=query' -H 'Content-Type: multipart/form-data; boundary=BB' --data-raw $'--BB\nContent-Disposition: form-data; name="shared"\n\nraw\n--BB\nContent-Disposition: form-data; name="text"\n\nraw\n--BB--\n' -F 'text=@ignored.txt' -F 'file=@upload.txt'"""
+        previews, errors = parse_curl_to_previews(text)
+
+        assert errors == []
+        assert [(f["key"], f["in"], f["field_type"], f["default_value"]) for f in previews[0]["fields"]] == [
+            ("shared", "query", "string", "query"), ("text", "body", "string", "raw"), ("file", "body", "file", ""),
+        ]

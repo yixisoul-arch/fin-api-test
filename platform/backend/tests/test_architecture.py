@@ -37,7 +37,6 @@ PRINT_BASELINE = {
     "app/routers/files.py": 2,
     "app/services/dataset_service.py": 1,
     "app/services/file_helpers.py": 1,
-    "app/services/request_sender.py": 1,
 }
 DELAYED_IMPORT_BASELINE = {
     "app/auth.py": 1,

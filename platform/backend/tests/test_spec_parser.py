@@ -253,6 +253,79 @@ class TestExtractFieldsFromSpecV3:
         foo = next(f for f in fields if f.key == "foo")
         assert foo.default_value == "from_schema_example"
 
+    def test_v3_imported_parameter_takes_precedence_over_body_property(self):
+        properties = {
+            "id": {"example": "body-id"},
+            "name": {"example": "body-name"},
+            "optional": {},
+        }
+        info = {
+            "parameters": [
+                {"in": "query", "name": "id", "example": 1, "schema": {"type": "integer"}},
+                {"in": "query", "name": "id", "example": 2},
+                {"in": "query", "name": "name", "schema": {"type": "string"}},
+            ],
+            "requestBody": {"content": {"application/json": {"schema": {"properties": properties}}}},
+        }
+
+        fields, _ = extract_fields_from_spec(info, {}, is_v3=True)
+
+        assert [(field.key, field.default_value, field.sort_order) for field in fields] == [
+            ("id", "1", 0),
+            ("name", "body-name", 1),
+            ("optional", "", 2),
+        ]
+        assert fields[0].remark == "query参数"
+
+    def test_v3_uses_json_media_type_even_when_listed_after_another_type(self):
+        content = {
+            "application/xml": {"schema": {"properties": {"xml": {}}}},
+            "application/json": {"schema": {"properties": {"json": {}}}},
+        }
+        info = {"requestBody": {"content": content}}
+
+        fields, _ = extract_fields_from_spec(info, {}, is_v3=True)
+
+        assert [field.key for field in fields] == ["json"]
+
+    def test_v3_uses_first_media_type_when_json_is_missing(self):
+        content = {
+            "application/x-www-form-urlencoded": {"schema": {"properties": {"form": {}}}},
+            "application/xml": {"schema": {"properties": {"xml": {}}}},
+        }
+        info = {"requestBody": {"content": content}}
+
+        fields, _ = extract_fields_from_spec(info, {}, is_v3=True)
+
+        assert [field.key for field in fields] == ["form"]
+
+    def test_v3_array_media_example_is_last_fallback_for_body_defaults(self):
+        media = {
+            "schema": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "a": {"default": "property-a"},
+                        "b": {},
+                        "c": {},
+                    },
+                    "example": {"a": "schema-a", "b": "schema-b"},
+                },
+            },
+            "example": [{"a": "media-a", "b": "media-b", "c": "media-c"}, {"c": "later-c"}],
+        }
+        info = {"requestBody": {"content": {"application/json": media}}}
+
+        fields, is_array = extract_fields_from_spec(info, {}, is_v3=True)
+
+        assert is_array is True
+        assert {field.key: field.default_value for field in fields} == {
+            "a": "property-a",
+            "b": "schema-b",
+            "c": "media-c",
+        }
+
 
 class TestExtractFieldsFromSpecV2:
     def test_v2_body_param(self):

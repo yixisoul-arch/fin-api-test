@@ -1,5 +1,8 @@
 """assertion_engine 模块单测：18 种断言类型（response_sign_verify 见 test_response_sign_assert.py）。"""
+import pytest
+
 from app.engine.assertion_engine import AssertionEngine
+from app.engine.variables import VariableRegistry
 
 
 class FakeDBClient:
@@ -9,6 +12,28 @@ class FakeDBClient:
 
     def query(self, sql):
         return self.rows
+
+
+@pytest.mark.parametrize(
+    ("rows", "field", "expected"),
+    [
+        ([], "status", None),
+        ([{"id": 7, "status": 1}], "status", 1),
+        ([{"id": 7, "status": 1}], None, 7),
+        ([5], "status", 5),
+    ],
+)
+def test_db_assertions_report_first_row_value(rows, field, expected):
+    engine = make_engine(db_rows=rows)
+    sql = {"sql": "SELECT id, status", "field": field}
+    equals, cross_check = engine.evaluate_all({"value": expected}, 200, 50, [
+        {**sql, "type": "db_query_equals", "expected": expected},
+        {**sql, "type": "db_vs_jsonpath_equals", "path": "$.value"},
+    ])
+    assert equals["actual"] == expected
+    assert equals["pass"] is True
+    assert cross_check["actual"] == {"db": expected, "response": expected}
+    assert cross_check["pass"] is True
 
 
 def make_engine(context=None, db_rows=None):
@@ -218,6 +243,45 @@ class TestDbVsJsonPathAssertions:
         results = engine.evaluate_all({"data": {"status": 1}}, 200, 50,
                                      [{"type": "db_vs_jsonpath_not_equals", "sql": "SELECT status", "field": "status", "path": "$.data.status"}])
         assert results[0]["pass"] is True
+
+
+@pytest.mark.parametrize("rule", [
+    {"type": "db_query_equals", "expected": 2},
+    {"type": "db_vs_jsonpath_equals", "path": "$.value"},
+])
+@pytest.mark.parametrize(("retry_count", "passed", "actual"), [(1, False, 1), (3, True, 2)])
+def test_db_assertions_retry_until_pass_or_budget_exhausted(rule, retry_count, passed, actual):
+    class EventuallyConsistentDB:
+        def __init__(self):
+            self.values = iter([0, 1, 2, 3])
+
+        def query(self, sql):
+            assert sql == "SELECT status"
+            return [{"status": next(self.values)}]
+
+    engine = AssertionEngine(VariableRegistry(), db_client=EventuallyConsistentDB())
+    result, = engine.evaluate_all({"value": 2}, 200, 50, [
+        {**rule, "sql": "SELECT status", "retry_count": str(retry_count), "retry_interval": "0"},
+    ])
+    assert result["pass"] is passed
+    expected_actual = {"db": actual, "response": 2} if "path" in rule else actual
+    assert result["actual"] == expected_actual
+
+
+@pytest.mark.parametrize(("rule_type", "passed", "message"), [
+    ("db_query_count_equals", True, "查询行数期望 2, 实际 2"),
+    ("db_query_count_greater_than", False, "查询行数期望 > 2, 实际 2"),
+    ("db_query_count_less_than", False, "查询行数期望 < 2, 实际 2"),
+])
+def test_db_count_comparison_at_threshold(rule_type, passed, message):
+    engine = make_engine(db_rows=[{"id": 1}, {"id": 2}])
+    result, = engine.evaluate_all({}, 200, 50, [
+        {"type": rule_type, "sql": "SELECT id", "expected": "2"},
+    ])
+    assert result == {
+        "pass": passed, "type": rule_type,
+        "actual": 2, "expected": 2, "message": message,
+    }
 
 
 class TestSpecExpectedRegression:

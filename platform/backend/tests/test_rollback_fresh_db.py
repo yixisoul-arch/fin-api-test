@@ -244,6 +244,40 @@ class TestRollbackKeepsBindings:
         home_api_id = db.query(models.ApiDefinition.id).filter(models.ApiDefinition.code == "order_create").scalar()
         assert {n.node_id: n.api_id for n in rebuilt.node_configs} == {"n1": home_api_id, "n2": ids.other_api.id}
 
+    def test_rollback_keeps_nodes_bound_to_other_projects_templates(self, db):
+        """本项目节点绑定对方接口的契约模板时，回滚应保留模板及其绑定。"""
+        ids = _two_projects(db)
+        foreign_template = models.ApiContractTemplate(
+            api_id=ids.other_api.id, name="对方模板", field_keys=["fx_code"]
+        )
+        db.add(foreign_template)
+        db.flush()
+        case = models.TestCase(
+            project_id=ids.home.id,
+            name="跨系统模板链路",
+            dag_config={"nodes": [{"id": "n1"}], "edges": []},
+        )
+        db.add(case)
+        db.flush()
+        db.add(models.CaseNodeConfig(
+            case_id=case.id,
+            node_id="n1",
+            api_id=ids.other_api.id,
+            contract_template_id=foreign_template.id,
+        ))
+        db.commit()
+        version = versions.create_project_version(db, ids.home.id, "v1", "跨系统模板")
+
+        versions.rollback_project_version(db, ids.home, version)
+
+        rebuilt = db.query(models.TestCase).filter(models.TestCase.name == "跨系统模板链路").one()
+        node = db.query(models.CaseNodeConfig).filter(
+            models.CaseNodeConfig.case_id == rebuilt.id,
+            models.CaseNodeConfig.node_id == "n1",
+        ).one()
+        assert db.get(models.ApiContractTemplate, foreign_template.id) is not None
+        assert node.contract_template_id == foreign_template.id
+
     def test_old_snapshots_without_the_new_keys_still_roll_back(self, db):
         """升级前打的版本快照里没有 env_id / templates：照常回滚，只是恢复不出绑定"""
         project, version, _ids = _rich_project(db)

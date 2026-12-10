@@ -172,6 +172,48 @@ class TestDryRun:
 # ============ 真导入 ============
 
 class TestImport:
+    def test_failed_batch_rolls_back_created_assets(self, db):
+        """任一导入项失败时，整批重建不应把已 flush 的资产留在会话中。"""
+        target = _project(db, "目标")
+        payload = {
+            "type": "cases",
+            "version": 2,
+            "items": [
+                {
+                    "name": "先成功",
+                    "nodes": [{
+                        "id": "ok",
+                        "api_snapshot": {
+                            "name": "正常接口", "method": "POST", "path": "/ok",
+                            "fields": [{"key": "value"}],
+                        },
+                        "config": {},
+                    }],
+                    "datasets": [],
+                },
+                {
+                    "name": "后失败",
+                    "nodes": [{
+                        "id": "bad",
+                        "api_snapshot": {
+                            "name": "残缺接口", "method": "POST", "path": "/bad",
+                            "fields": [{"label": "缺少 key"}],
+                        },
+                        "config": {},
+                    }],
+                    "datasets": [],
+                },
+            ],
+        }
+
+        with pytest.raises(KeyError):
+            imp.import_cases(db, payload, target.id)
+
+        assert db.query(models.ApiDefinition).filter(
+            models.ApiDefinition.project_id == target.id).count() == 0
+        assert db.query(models.TestCase).filter(
+            models.TestCase.project_id == target.id).count() == 0
+
     def test_full_import_reuse(self, db):
         p1, p2, env, api, case, payload = _payload_fixture(db)
         target_api = _api(db, p2.id, name="目标已有", method="POST", path="/api/order/add")
