@@ -5,6 +5,7 @@
 也改了请求经过的每一层（请求 ID 中间件、全局错误处理器、鉴权依赖），这里从外面整体验一遍。
 """
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import pytest
@@ -15,6 +16,16 @@ from app import main as app_main
 from app import models
 from app.routers import health as health_module
 from app.services.scheduler import scheduler_service
+
+
+@pytest.fixture(autouse=True)
+def isolate_mcp_lifespan(monkeypatch):
+    """本模块反复启停同一 app；真实 MCP 协议生命周期由 tests/mcp/test_endpoint.py 覆盖。"""
+    @asynccontextmanager
+    async def noop_mcp_manager():
+        yield
+
+    monkeypatch.setattr(app_main.mcp_server.session_manager, "run", noop_mcp_manager)
 
 
 @pytest.fixture()

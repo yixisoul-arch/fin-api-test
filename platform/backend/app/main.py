@@ -16,12 +16,14 @@ import re
 import logging
 import secrets
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
 
 from . import auth as auth_module
 from . import models
@@ -77,6 +79,19 @@ app = FastAPI(
     # 避免前端 JSON.parse 精度丢失（343557272766513152 → 343557272766513150）
     default_response_class=BigintSafeJSONResponse,
 )
+
+# ASGI 子应用的 lifespan 不会随 Route 挂载执行；包装原启动链，既运行 MCP 任务组，
+# 也保留现有 startup/shutdown（数据库初始化、调度器等）。
+_default_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def _mcp_lifespan(_app: FastAPI):
+    async with _default_lifespan(_app), mcp_server.session_manager.run():
+        yield
+
+
+app.router.lifespan_context = _mcp_lifespan
 
 # CORS 白名单（CORS_ORIGINS，逗号分隔）：未配置时默认仅允许本地前端开发
 # 注意：allow_origins 不能用 "*" 与 allow_credentials=True 同时使用，浏览器会拒绝
@@ -309,8 +324,13 @@ app.include_router(field_dictionaries.router)
 app.include_router(files.router)
 app.include_router(files.category_router)
 
-# MCP 端点：AI 客户端通过 /mcp 操作测试平台（Streamable HTTP）。独立于 /api 业务路由前缀。
-app.mount("/mcp", mcp_server.streamable_http_app())
+# MCP 端点：FastMCP 子应用内部也使用 /mcp，直接挂同路径 Route，避免 Mount 嵌套成 /mcp/mcp。
+# 主应用 lifespan 负责运行 session manager；这里支持初始化、SSE 与主动关闭会话。
+app.router.routes.append(Route(
+    "/mcp",
+    endpoint=mcp_server.streamable_http_app(),
+    methods=["GET", "POST", "DELETE"],
+))
 
 
 if _HAS_FRONTEND:
