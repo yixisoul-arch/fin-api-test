@@ -18,9 +18,9 @@ import secrets
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth as auth_module
@@ -52,6 +52,8 @@ from .routers import (
     versions,
 )
 from .core.logging import RequestContextMiddleware, setup_logging
+from .mcp import mcp_server
+from .mcp.auth import resolve_user, set_mcp_user
 from .services.scheduler import scheduler_service
 
 logger = logging.getLogger(__name__)
@@ -101,6 +103,26 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
+
+
+@app.middleware("http")
+async def mcp_auth(request: Request, call_next):
+    """MCP 端点鉴权：/mcp 路径复用现有 X-API-Key / Bearer fin_* 解析出 user 写入 contextvar。
+
+    只在 /mcp 路径生效；其余路径不干预（走各路由自己的 get_current_user 依赖）。
+    MCP 工具函数通过 app.mcp.auth.get_mcp_user() 读取。
+    """
+    if not request.url.path.startswith("/mcp"):
+        return await call_next(request)
+    db = SessionLocal()
+    try:
+        user = resolve_user(db, request)
+        set_mcp_user(user)
+        return await call_next(request)
+    except HTTPException as e:
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail})
+    finally:
+        db.close()
 
 
 # 请求 ID + 访问日志（core/logging.py）。最后注册 = 最外层：异常处理器产生的响应也经过它
@@ -286,6 +308,9 @@ app.include_router(reports.router)
 app.include_router(field_dictionaries.router)
 app.include_router(files.router)
 app.include_router(files.category_router)
+
+# MCP 端点：AI 客户端通过 /mcp 操作测试平台（Streamable HTTP）。独立于 /api 业务路由前缀。
+app.mount("/mcp", mcp_server.streamable_http_app())
 
 
 if _HAS_FRONTEND:

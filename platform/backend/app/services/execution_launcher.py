@@ -10,10 +10,11 @@
 本模块不再接收环境参数——未绑定环境抛 ValueError，由调用方决定 4xx 或跳过。
 """
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from .. import crud
+from .. import crud, models
 from ..crud import executions as exec_domain
 from ..engine.runner import (
     DEFAULT_CONCURRENCY,
@@ -120,3 +121,40 @@ def fail_unlaunched_records(db: Session, plans: list[LaunchPlan], error: Excepti
     for plan in plans:
         for record in plan.records:
             exec_domain.touch_case_last_exec(db, record)
+
+def terminate_execution(db: Session, exec_id: int, username: str) -> models.ExecutionRecord:
+    """终止一次执行（手动）：置 terminated + 同方案 running 记录连带终止。
+
+    与 executions 路由同源：僵尸记录（后台线程已丢）直接落 terminated；活动执行由
+    runner 在节点间检查点感知后提前退出。MCP 工具与路由共用此函数。
+    """
+    obj = crud.get_execution(db, exec_id)
+    if not obj:
+        raise ValueError("执行记录不存在")
+    if obj.status != "running":
+        raise ValueError("仅运行中的执行可终止")
+    obj.status = "terminated"
+    obj.ended_at = datetime.now()
+    obj.summary = {**(obj.summary or {}), "error": f"用户 {username} 手动终止"}
+    cascaded = 0
+    cascade_records: list[models.ExecutionRecord] = []
+    if obj.plan_id:
+        for child in (db.query(models.ExecutionRecord)
+                      .filter(models.ExecutionRecord.plan_id == obj.plan_id,
+                              models.ExecutionRecord.id != exec_id,
+                              models.ExecutionRecord.status == "running").all()):
+            child.status = "terminated"
+            child.ended_at = datetime.now()
+            child.summary = {**(child.summary or {}), "error": "方案成员执行被手动终止，连带终止"}
+            cascade_records.append(child)
+            cascaded += 1
+    db.commit()
+    exec_domain.touch_case_last_exec(db, obj)
+    for child in cascade_records:
+        exec_domain.touch_case_last_exec(db, child)
+    db.refresh(obj)
+    crud.fill_audit_names(db, obj)
+    crud.fill_exec_names(db, obj)
+    if cascaded:
+        obj.summary = {**(obj.summary or {}), "cascaded": cascaded}
+    return obj
