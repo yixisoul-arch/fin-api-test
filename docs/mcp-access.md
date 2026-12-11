@@ -2,14 +2,16 @@
 
 fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客户端（Claude / WorkBuddy 等）通过 MCP 操作项目、接口定义与分组、测试用例、数据集，运行用例并查询/终止执行。
 
-> 项目级 skill：`.workbuddy/skills/fin-api-test-mcp/SKILL.md`（内容与本说明一致，供 WorkBuddy 加载）。**改动 MCP 功能时，必须同步更新该 skill 与本文档。**
+MCP 初始化响应也会提供简短的项目、用例、数据集和执行关系提示；详细接入、操作与安全规则以技能文件为准。
+
+> 通用 MCP 操作技能：[`docs/skills/fin-api-test-mcp/SKILL.md`](skills/fin-api-test-mcp/SKILL.md)，包含资源关系、操作流程、数据集配置边界、删除确认和连接步骤。本文暂时保留接入摘要；后续可由该技能作为完整说明源。
 
 ## 连接
 
 - 端点：`http://<平台地址>/mcp`（与平台同源，独立于 `/api`）
 - 鉴权（二选一）：
   - `X-API-Key: <API 密钥>`
-  - `Authorization: Bearer fin_<API 密钥>`
+  - `Authorization: Bearer <完整 API 密钥；密钥本身已含 fin_ 前缀>`
 
 ## 工具命名与多 MCP 消歧
 
@@ -29,7 +31,7 @@ MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线�
 |---|---|---|
 | `project` | list / get / create / update / delete | 项目 CRUD（delete 连带清理全部子数据） |
 | `api` | list / get / create / update / delete / copy + list_groups / create_group / update_group / delete_group | 接口定义 CRUD + 接口分组 |
-| `testcase` | list / get / create / update / delete / run | 用例 CRUD + 运行 |
+| `testcase` | list / get / create / update / delete / run | 用例 CRUD + 运行；按项目列出时也可能包含引用该项目 API 的用例；删除被其它用例 `referenced_case_id` 引用的用例时会拒绝 |
 | `dataset` | list / get / create / update / delete | 数据集 CRUD |
 | `execution` | get / terminate | 查结果 / 终止执行 |
 
@@ -77,7 +79,7 @@ MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线�
 
 | action | 说明 | 必填字段 | 可选字段 |
 |---|---|---|---|
-| `list` | 列出用例 | — | `project_id`、`group_id` |
+| `list` | 列出用例（按项目视角筛选；结果中的 `project_id` 是用例原生归属） | — | `project_id` |
 | `get` | 查单个用例 | `case_id` | — |
 | `create` | 新建用例 | `project_id`、`name` | `group_id`、`description`、`env_id`、`dag_config`、`node_configs` |
 | `update` | 修改用例 | `case_id` | `group_id`、`name`、`description`、`env_id`、`dag_config`、`node_configs` |
@@ -140,4 +142,5 @@ execution(action="terminate", exec_id=123)
 - `testcase.create` 会为用例自动建「默认数据集」并绑定，但默认数据集无数据行——执行前需在数据集页完成入参配置（加数据行）。
 - 用例绑定多套数据集时，`run` 必须显式指定 `dataset_id`。
 - `api.create`/`api.update` 校验 `code` 唯一性；`api.delete` 被用例引用时拒绝。
+- `testcase.delete` 在应用层检查用例是否被其他节点通过 `referenced_case_id` 引用；被引用时拒绝删除。该关系保留 ID 并由应用校验，不使用数据库外键。
 - `project.delete` 是重操作：连带删除项目全部子数据，被其它项目用例引用时拒绝。

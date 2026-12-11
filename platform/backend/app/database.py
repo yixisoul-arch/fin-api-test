@@ -5,6 +5,7 @@ SQLAlchemy 引擎与会话工厂（仅支持 MySQL）。
 本文件不再自己读环境变量。
 """
 from sqlalchemy import URL, create_engine, inspect
+from alembic.script import ScriptDirectory
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .core.settings import settings
@@ -79,7 +80,7 @@ def init_db():
     """数据库初始化：智能 Alembic 迁移。
 
     三种场景自动处理：
-    - 旧库（有表无 alembic_version 表）：自动 stamp head，标记当前 schema 到位，不执行 DDL
+    - 旧库（有表无 alembic_version 表）：假定已有表包含除最新迁移外的结构，stamp 到最新迁移的前一版并执行最新迁移
     - 全新库（无表）：执行 alembic upgrade head，create_all 建表
     - 已迁移库（有 alembic_version 表）：执行 alembic upgrade head，应用增量迁移
     """
@@ -99,8 +100,15 @@ def init_db():
         Base.metadata.create_all(engine)
         command.stamp(alembic_cfg, "head")
     elif "alembic_version" not in existing_tables:
-        # 旧库迁移：已有表但未纳入 Alembic 管理，标记当前为 head，不执行 DDL
-        command.stamp(alembic_cfg, "head")
+        # 旧库已包含之前版本的结构，但没有 Alembic 版本表；只对齐到当前 head 的父版本，
+        # 再执行最新增量迁移，避免把刚发布的数据库修复直接跳过。
+        script = ScriptDirectory.from_config(alembic_cfg)
+        head = script.get_current_head()
+        head_revision = script.get_revision(head) if head else None
+        if head_revision is None or not isinstance(head_revision.down_revision, str):
+            raise RuntimeError("未版本化数据库初始化要求 Alembic 存在单一迁移 head")
+        command.stamp(alembic_cfg, head_revision.down_revision)
+        command.upgrade(alembic_cfg, "head")
     else:
         # 已迁移库：执行增量迁移
         command.upgrade(alembic_cfg, "head")

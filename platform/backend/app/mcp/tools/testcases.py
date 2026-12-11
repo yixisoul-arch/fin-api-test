@@ -71,7 +71,7 @@ def testcase(
     dataset_id: int | None = None,
 ) -> str:
     """操作用例。action 取值：
-    - list：列出用例（可选 project_id / group_id 过滤）
+    - list：列出用例（可选 project_id 过滤；按项目视角返回原生属于该项目或引用其 API 的用例）
     - get：按 case_id 查单个用例
     - create：新建用例（需 name、project_id；可选 group_id、description、env_id、dag_config、node_configs）
     - update：修改用例（需 case_id；其余字段按需传）
@@ -80,6 +80,7 @@ def testcase(
 
     node_configs 每个元素含 node_id、api_id、referenced_case_id（与 api_id 互斥，引用单节点接口用例）、
     post_extract、assertions、wait_after_ms、env_id。
+    返回用例的 project_id 表示原生归属；list 不支持按 group_id 筛选。
     返回 JSON 字符串。
     """
     db = database.SessionLocal()
@@ -162,6 +163,16 @@ def testcase(
             obj = crud.get_testcase(db, case_id)  # type: ignore[arg-type]
             if not obj:
                 return _to_json({"error": f"用例不存在: {case_id}"})
+            refs = (db.query(models.TestCase.name)
+                    .join(models.CaseNodeConfig, models.CaseNodeConfig.case_id == models.TestCase.id)
+                    .filter(models.CaseNodeConfig.referenced_case_id == case_id)
+                    .distinct().all())
+            if refs:
+                names = sorted({name for (name,) in refs})
+                shown = names[:5]
+                preview = "、".join(shown) + (f" 等 {len(names)} 个" if len(names) > 5 else "")
+                return _err(f"用例「{obj.name}」被 {len(names)} 个用例的节点引用"
+                            f"（{preview}），请先在这些用例的编排里移除对它的引用")
             crud.delete_testcase(db, obj)
             crud.log_operation(db, user, "delete", "testcase", obj.id, obj.name)
             return _to_json({"message": "已删除", "id": case_id})

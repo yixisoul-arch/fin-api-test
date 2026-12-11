@@ -140,6 +140,28 @@ class TestStartup:
         assert "job 7 failed password=***" in out
         assert "hunter2" not in out + err                  # 任何出口都没有明文凭证
 
+    def test_unversioned_legacy_database_runs_the_latest_incremental_migration(
+        self, real_init_db, app_client,
+    ):
+        """已有表但缺少 alembic_version 时，启动不能把数据库直接标记为最新版本。"""
+        from sqlalchemy import inspect, text
+
+        models.Base.metadata.drop_all(app_client.engine)
+        with app_client.engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE test_cases (id INTEGER PRIMARY KEY)")
+            connection.exec_driver_sql(
+                "CREATE TABLE case_node_configs ("
+                "id INTEGER PRIMARY KEY, "
+                "referenced_case_id INTEGER REFERENCES test_cases(id))"
+            )
+
+        database.init_db()
+
+        with app_client.engine.connect() as connection:
+            foreign_keys = inspect(connection).get_foreign_keys("case_node_configs")
+            assert not any(fk["constrained_columns"] == ["referenced_case_id"] for fk in foreign_keys)
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "f3c5d7e9a1b2"
+
 
 class TestRequestsThroughTheRealStack:
     def test_logged_in_stub_can_use_the_routes_on_sqlite(self, boot, app_client):

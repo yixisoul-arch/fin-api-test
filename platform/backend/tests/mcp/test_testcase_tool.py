@@ -130,3 +130,28 @@ def test_delete_case(stage, mcp_user):
     assert "message" in result or "已删除" in json.dumps(result, ensure_ascii=False)
     got = _call("get", case_id=created["id"])
     assert "error" in got
+
+
+def test_delete_referenced_case_is_rejected_by_application(stage, mcp_user):
+    """不依赖数据库外键：被其他用例引用的接口用例必须由 MCP 应用层阻止删除。"""
+    api_case = _call("create", name="接口用例", project_id=stage.project["id"],
+                     dag_config=_chain("r1"),
+                     node_configs=[{"node_id": "r1", "api_id": stage.api["id"]}])
+    scene = _call("create", name="场景用例", project_id=stage.project["id"],
+                  dag_config=_chain("n1"),
+                  node_configs=[{"node_id": "n1", "referenced_case_id": api_case["id"]}])
+
+    result = _call("delete", case_id=api_case["id"])
+
+    assert "error" in result
+    assert scene["id"]
+    assert _call("get", case_id=api_case["id"])["id"] == api_case["id"]
+    assert _call("get", case_id=scene["id"])["node_configs"][0]["referenced_case_id"] == api_case["id"]
+
+
+def test_referenced_case_id_has_no_database_foreign_key():
+    """引用关系由应用校验维护；数据库列只存 ID，不声明外键。"""
+    from app import models
+
+    column = models.CaseNodeConfig.__table__.c.referenced_case_id
+    assert not column.foreign_keys

@@ -74,6 +74,9 @@ def test_mcp_streamable_http_initialize_and_list_tools(mcp_client):
         })
         result = _jsonrpc_result(initialized)
         assert result["serverInfo"]["name"] == "fin-api-test"
+        assert "referenced_case_id" in result["instructions"]
+        assert "case_id" in result["instructions"]
+        assert "execution_id" in result["instructions"]
         headers["Mcp-Session-Id"] = initialized.headers["mcp-session-id"]
 
         ready = client.post("/mcp", headers=headers, json={
