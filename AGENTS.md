@@ -52,6 +52,8 @@ CI 在 Linux + Python 3.12 上跑；本机是 Windows + 3.14 时全绿不代表 
 - **数据库**：结构变更走 Alembic，向前兼容。
 - **依赖**：`app/` 直接 import 的第三方包必须写进 `requirements.txt`；不 import 仓库外的任何本地模块。
 - **接口文档**：`platform/backend/openapi.json` 是导出产物，跟着代码一起提交。
+- **MCP 同步**：改动 MCP 功能（`app/mcp/` 下的工具、action、字段、鉴权）时，必须同步更新接入说明
+  `docs/mcp-access.md` 与项目级 skill `.workbuddy/skills/fin-api-test-mcp/SKILL.md`，二者内容保持一致。
 
 ## 不要提交
 

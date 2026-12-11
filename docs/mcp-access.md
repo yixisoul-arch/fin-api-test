@@ -2,7 +2,7 @@
 
 fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客户端（Claude / WorkBuddy 等）通过 MCP 操作测试用例、数据集，运行用例并查询/终止执行。
 
-> 项目级 skill：`.workbuddy/skills/fin-api-test-mcp/SKILL.md`（内容与本说明一致，供 WorkBuddy 加载）。
+> 项目级 skill：`.workbuddy/skills/fin-api-test-mcp/SKILL.md`（内容与本说明一致，供 WorkBuddy 加载）。**改动 MCP 功能时，必须同步更新该 skill 与本文档。**
 
 ## 连接
 
@@ -10,6 +10,16 @@ fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客�
 - 鉴权（二选一）：
   - `X-API-Key: <API 密钥>`
   - `Authorization: Bearer fin_<API 密钥>`
+
+## 工具命名与多 MCP 消歧
+
+MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线分隔）。本平台 server 名是 `fin-api-test`，因此三个工具的真实全名为：
+
+- `fin-api-test__testcase`
+- `fin-api-test__dataset`
+- `fin-api-test__execution`
+
+**多 MCP 环境务必用带 `fin-api-test__` 前缀的完整工具名调用，不要用裸名。** `dataset`、`execution` 是通用名，当一个 agent 同时挂了多个 MCP（如其他数据/测试平台）时极易撞名歧义。不同客户端（Claude Desktop / WorkBuddy / Cursor 等）对前缀的展示规则可能不同，以客户端工具列表里的实际全名为准。下文示例用裸名仅为可读，实际调用请带前缀。
 
 ## 三个工具
 
@@ -21,4 +31,68 @@ fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客�
 
 字段用具名参数承载。`testcase.run` 异步返回 `execution_id`，靠 `execution.get` 查询状态（running/success/failed/terminated）。
 
-详见 skill 的 action 字段对照表与调用示例。
+## action 字段对照
+
+### testcase —— 用例
+
+| action | 说明 | 必填字段 | 可选字段 |
+|---|---|---|---|
+| `list` | 列出用例 | — | `project_id`、`group_id` |
+| `get` | 查单个用例 | `case_id` | — |
+| `create` | 新建用例 | `project_id`、`name` | `group_id`、`description`、`env_id`、`dag_config`、`node_configs` |
+| `update` | 修改用例 | `case_id` | `group_id`、`name`、`description`、`env_id`、`dag_config`、`node_configs` |
+| `delete` | 删除用例 | `case_id` | — |
+| `run` | 运行用例（异步，返回 execution_id） | `case_id` | `dataset_id` |
+
+`node_configs` 每个元素字段：`node_id`、`api_id`、`referenced_case_id`（与 `api_id` 互斥，引用单节点接口用例）、`post_extract`、`assertions`、`wait_after_ms`、`env_id`。
+
+### dataset —— 数据集
+
+| action | 说明 | 必填字段 | 可选字段 |
+|---|---|---|---|
+| `list` | 列出数据集 | `project_id` 或 `case_id` | — |
+| `get` | 查单个数据集 | `dataset_id` | — |
+| `create` | 新建数据集 | `project_id`、`case_id`、`name` | `description` |
+| `update` | 修改数据集 | `dataset_id` | `name`、`description` |
+| `delete` | 删除数据集 | `dataset_id` | — |
+
+### execution —— 执行
+
+| action | 说明 | 必填字段 |
+|---|---|---|
+| `get` | 查执行状态/结果 | `exec_id` |
+| `terminate` | 终止执行（仅运行中可终止） | `exec_id` |
+
+执行状态枚举：`running`（进行中）/ `success`（成功）/ `failed`（失败）/ `terminated`（已终止）。
+
+## 调用示例
+
+新建用例：
+```
+testcase(action="create", project_id=1, name="登录用例", env_id=2,
+         dag_config={"nodes": [...], "edges": [...]},
+         node_configs=[{"node_id": "n1", "api_id": 10}])
+```
+
+运行用例并查结果（异步两步）：
+```
+run = testcase(action="run", case_id=5)      # 返回 {"execution_id": 123}
+result = execution(action="get", exec_id=123) # 返回 {"status": "running", ...}
+```
+
+终止执行：
+```
+execution(action="terminate", exec_id=123)
+```
+
+## 鉴权失败排查
+
+- 返回 401「API 密钥无效或已吊销」→ API Key 错误或已吊销，到平台「API 密钥」页重新生成
+- 返回 401「未登录或登录已过期」→ 未带凭证，或 JWT 已过期，重新登录获取
+- 返回 400「仅运行中的执行可终止」→ 该执行已结束（success/failed/terminated），无需终止
+
+## 注意
+
+- `testcase.run` 是异步的：立即返回 `execution_id`，执行在后台线程池跑，靠 `execution.get` 轮询状态。
+- `testcase.create` 会为用例自动建「默认数据集」并绑定，但默认数据集无数据行——执行前需在数据集页完成入参配置（加数据行）。
+- 用例绑定多套数据集时，`run` 必须显式指定 `dataset_id`。
