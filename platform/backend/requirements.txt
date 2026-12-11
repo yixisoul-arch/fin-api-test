@@ -26,3 +26,6 @@ PyYAML>=6.0.1
 cryptography>=42.0.0
 # 列表导出 Excel（openpyxl）
 openpyxl>=3.1.2
+# MCP 访问能力：AI 客户端通过 /mcp 端点操作测试平台（Streamable HTTP）。
+# 固定 <2：mcp 2.x 把 FastMCP 改名 MCPServer 且多出破坏性变更，团队内部工具以稳定为先
+mcp>=1.8.0,<2

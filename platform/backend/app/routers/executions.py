@@ -7,6 +7,7 @@ from .. import crud, models, schemas
 from ..auth import get_current_user
 from ..crud import executions as exec_domain
 from ..database import get_db
+from ..services import execution_launcher
 from ..services.execution_launcher import (
     build_launch_plan,
     commit_launch,
@@ -194,45 +195,10 @@ def get_execution(exec_id: int, db: Session = Depends(get_db), user: models.User
 
 @router.post("/executions/{exec_id}/terminate", response_model=schemas.ExecutionRecordOut)
 def terminate_execution(exec_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """手动终止执行。
-
-    两类场景统一入口：
-    - 僵尸记录：进程重启致后台线程丢失，记录永远停在 running——直接落 terminated
-    - 活动执行：runner 在节点间检查点感知本状态后提前退出，剩余节点并入未执行统计；
-      方案成员记录终止时连带终止同 plan_id 名下 running 的其他成员行
-      （成员 DagExecutor 检查点只看自己的记录状态）
-    """
-    obj = crud.get_execution(db, exec_id)
-    if not obj:
-        raise HTTPException(404, "执行记录不存在")
-    if obj.status != "running":
-        raise HTTPException(400, "仅运行中的执行可终止")
-    obj.status = "terminated"
-    obj.ended_at = datetime.now()
-    obj.summary = {**(obj.summary or {}),
-                   "error": f"用户 {user.username} 手动终止"}
-    cascaded = 0
-    cascade_records: list[models.ExecutionRecord] = []
-    if obj.plan_id:
-        # 同方案其余 running 记录连带终止（含 combo 并行兄弟与 chain 未轮到的成员）
-        for child in (db.query(models.ExecutionRecord)
-                      .filter(models.ExecutionRecord.plan_id == obj.plan_id,
-                              models.ExecutionRecord.id != exec_id,
-                              models.ExecutionRecord.status == "running").all()):
-            child.status = "terminated"
-            child.ended_at = datetime.now()
-            child.summary = {**(child.summary or {}), "error": "方案成员执行被手动终止，连带终止"}
-            cascade_records.append(child)
-            cascaded += 1
-    db.commit()
-    # 僵尸记录场景执行线程已不在（活动执行的 DagExecutor 终结时会再回写同值，
-    # 幂等无害）；此处兜底保证 terminated 也更新用例「最近执行」列
-    exec_domain.touch_case_last_exec(db, obj)
-    for child in cascade_records:
-        exec_domain.touch_case_last_exec(db, child)
-    db.refresh(obj)
-    crud.fill_audit_names(db, obj)
-    crud.fill_exec_names(db, obj)
-    if cascaded:
-        obj.summary = {**(obj.summary or {}), "cascaded": cascaded}
-    return obj
+    """手动终止执行（逻辑在 execution_launcher.terminate_execution，路由与 MCP 共用）。"""
+    try:
+        return execution_launcher.terminate_execution(db, exec_id, user.username)
+    except ValueError as e:
+        if "不存在" in str(e):
+            raise HTTPException(404, str(e))
+        raise HTTPException(400, str(e))

@@ -5,6 +5,7 @@
 也改了请求经过的每一层（请求 ID 中间件、全局错误处理器、鉴权依赖），这里从外面整体验一遍。
 """
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import replace
 
 import pytest
@@ -15,6 +16,16 @@ from app import main as app_main
 from app import models
 from app.routers import health as health_module
 from app.services.scheduler import scheduler_service
+
+
+@pytest.fixture(autouse=True)
+def isolate_mcp_lifespan(monkeypatch):
+    """本模块反复启停同一 app；真实 MCP 协议生命周期由 tests/mcp/test_endpoint.py 覆盖。"""
+    @asynccontextmanager
+    async def noop_mcp_manager():
+        yield
+
+    monkeypatch.setattr(app_main.mcp_server.session_manager, "run", noop_mcp_manager)
 
 
 @pytest.fixture()
@@ -128,6 +139,28 @@ class TestStartup:
         assert "GET /api/ping -> 200" in out              # 访问日志（INFO）照常进标准输出
         assert "job 7 failed password=***" in out
         assert "hunter2" not in out + err                  # 任何出口都没有明文凭证
+
+    def test_unversioned_legacy_database_runs_the_latest_incremental_migration(
+        self, real_init_db, app_client,
+    ):
+        """已有表但缺少 alembic_version 时，启动不能把数据库直接标记为最新版本。"""
+        from sqlalchemy import inspect, text
+
+        models.Base.metadata.drop_all(app_client.engine)
+        with app_client.engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE test_cases (id INTEGER PRIMARY KEY)")
+            connection.exec_driver_sql(
+                "CREATE TABLE case_node_configs ("
+                "id INTEGER PRIMARY KEY, "
+                "referenced_case_id INTEGER REFERENCES test_cases(id))"
+            )
+
+        database.init_db()
+
+        with app_client.engine.connect() as connection:
+            foreign_keys = inspect(connection).get_foreign_keys("case_node_configs")
+            assert not any(fk["constrained_columns"] == ["referenced_case_id"] for fk in foreign_keys)
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "f3c5d7e9a1b2"
 
 
 class TestRequestsThroughTheRealStack:

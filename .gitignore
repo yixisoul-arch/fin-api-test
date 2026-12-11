@@ -88,3 +88,4 @@ docs/亿海融加解密说明.txt
 # 项目本地记忆/工作区数据 与 pytest 覆盖率缓存
 .workbuddy/
 .coverage
+platform/backend/.venv

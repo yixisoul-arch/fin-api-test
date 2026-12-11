@@ -2,7 +2,7 @@
 
 A. 引擎接缝：_resolve_node_runtime 解析/缓存/缺失报错 + _execute_node
    按节点运行时发请求（不发网络——builder 全部 monkeypatch 替身）；
-B. 路由校验：_validate_node_envs（环境不存在 / 项目不匹配 → 400）；
+B. 保存校验：validate_node_envs（环境不存在 / 项目不匹配 → 400）；
 C. 派生归属：list_testcases 跨项目 EXISTS 过滤 + fill_involved_projects 回填。
 """
 from types import SimpleNamespace
@@ -251,32 +251,32 @@ class TestValidateNodeEnvs:
             node_configs=[schemas.NodeConfigIn(node_id="n1", api_id=api_id, env_id=env_id)])
 
     def test_reject_missing_env(self, db):
-        from app.routers.testcases import _validate_node_envs
+        from app.services.case_validation import validate_node_envs
         pa, pb, env_a, env_b, api_a, api_b = _seed_two_projects(db)
         with pytest.raises(HTTPException) as ei:
-            _validate_node_envs(db, None, self._data(api_b.id, 9999))
+            validate_node_envs(db, None, self._data(api_b.id, 9999))
         assert ei.value.status_code == 400
         assert "不存在" in ei.value.detail
 
     def test_reject_env_project_mismatch(self, db):
         """节点接口在亿海融，却绑物流环境 → 拦下（相对 path 会打偏域）"""
-        from app.routers.testcases import _validate_node_envs
+        from app.services.case_validation import validate_node_envs
         pa, pb, env_a, env_b, api_a, api_b = _seed_two_projects(db)
         with pytest.raises(HTTPException) as ei:
-            _validate_node_envs(db, None, self._data(api_b.id, env_a.id))
+            validate_node_envs(db, None, self._data(api_b.id, env_a.id))
         assert ei.value.status_code == 400
         assert "不一致" in ei.value.detail
 
     def test_accept_matching_env(self, db):
-        from app.routers.testcases import _validate_node_envs
+        from app.services.case_validation import validate_node_envs
         pa, pb, env_a, env_b, api_a, api_b = _seed_two_projects(db)
-        _validate_node_envs(db, None, self._data(api_b.id, env_b.id))   # 不抛即通过
+        validate_node_envs(db, None, self._data(api_b.id, env_b.id))   # 不抛即通过
 
     def test_accept_null_env(self, db):
         """env_id 缺省 = 沿用用例环境，不校验不拦截"""
-        from app.routers.testcases import _validate_node_envs
+        from app.services.case_validation import validate_node_envs
         pa, pb, env_a, env_b, api_a, api_b = _seed_two_projects(db)
-        _validate_node_envs(db, None, self._data(api_b.id, None))
+        validate_node_envs(db, None, self._data(api_b.id, None))
 
 
 # ---------- C. 派生归属 ----------

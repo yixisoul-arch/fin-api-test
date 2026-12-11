@@ -342,7 +342,7 @@ class CaseNodeConfig(Base):
     node_id: Mapped[str] = mapped_column(String(100), nullable=False, comment="DAG 节点唯一ID")
     api_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("api_definitions.id"), comment="关联接口ID")
     referenced_case_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("test_cases.id"), nullable=True, index=True,
+        Integer, nullable=True, index=True,
         comment="引用接口用例（单节点用例）ID；非空时本节点是接口用例的引用实例，"
                 "api_id/post_extract/assertions/env_id 等一律以被引用用例为准（完全接管，引用语义）")
     post_extract: Mapped[Any] = mapped_column(JSON, default=list, comment="后置提取规则列表：[{name, source, jsonpath, sql, field}]")
