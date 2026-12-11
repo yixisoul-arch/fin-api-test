@@ -2,7 +2,7 @@
 
 - [x] 1.1 新建 `.workbuddy/skills/fin-api-test-mcp/SKILL.md`，写连接配置 + 3 工具 action 对照表 + 调用示例 + 鉴权排查；验证：skill 可被 WorkBuddy 加载
 - [x] 1.2 在 `docs/` 同步 MCP 使用说明（与 skill 呼应）；验证：文档与 skill 内容一致
-- [ ] 1.3 工具扩充到 5 个后同步 skill 与 `docs/mcp-access.md`：补 `api`（10 action）与 `project`（5 action）的 action 对照表、调用示例、字段粒度说明（api 不暴露 crypto_config）；验证：文档与 skill 与实现一致（依赖 mcp-access-api-tool、mcp-access-project-tool）
+- [x] 1.3 工具扩充到 5 个后同步 skill 与 `docs/mcp-access.md`：补 `api`（10 action）与 `project`（5 action）的 action 对照表、调用示例、字段粒度说明（api 不暴露 crypto_config）；验证：文档与 skill 与实现一致（依赖 mcp-access-api-tool、mcp-access-project-tool）
 
 ## 2. E2E 验收
 

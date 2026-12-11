@@ -9,4 +9,4 @@ from mcp.server.fastmcp import FastMCP
 mcp_server = FastMCP("fin-api-test")
 
 # 导入工具模块触发注册（放在 mcp_server 定义之后，避免循环 import）
-from .tools import datasets, executions, testcases  # noqa: E402,F401
+from .tools import apis, datasets, executions, projects, testcases  # noqa: E402,F401

@@ -1,6 +1,6 @@
 # MCP 访问能力使用说明
 
-fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客户端（Claude / WorkBuddy 等）通过 MCP 操作测试用例、数据集，运行用例并查询/终止执行。
+fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客户端（Claude / WorkBuddy 等）通过 MCP 操作项目、接口定义与分组、测试用例、数据集，运行用例并查询/终止执行。
 
 > 项目级 skill：`.workbuddy/skills/fin-api-test-mcp/SKILL.md`（内容与本说明一致，供 WorkBuddy 加载）。**改动 MCP 功能时，必须同步更新该 skill 与本文档。**
 
@@ -13,18 +13,22 @@ fin-api-test 平台内嵌 MCP 端点（`/mcp`，Streamable HTTP），让 AI 客�
 
 ## 工具命名与多 MCP 消歧
 
-MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线分隔）。本平台 server 名是 `fin-api-test`，因此三个工具的真实全名为：
+MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线分隔）。本平台 server 名是 `fin-api-test`，因此五个工具的真实全名为：
 
+- `fin-api-test__project`
+- `fin-api-test__api`
 - `fin-api-test__testcase`
 - `fin-api-test__dataset`
 - `fin-api-test__execution`
 
-**多 MCP 环境务必用带 `fin-api-test__` 前缀的完整工具名调用，不要用裸名。** `dataset`、`execution` 是通用名，当一个 agent 同时挂了多个 MCP（如其他数据/测试平台）时极易撞名歧义。不同客户端（Claude Desktop / WorkBuddy / Cursor 等）对前缀的展示规则可能不同，以客户端工具列表里的实际全名为准。下文示例用裸名仅为可读，实际调用请带前缀。
+**多 MCP 环境务必用带 `fin-api-test__` 前缀的完整工具名调用，不要用裸名。** `project`、`dataset`、`execution` 是通用名，当一个 agent 同时挂了多个 MCP（如其他数据/测试平台）时极易撞名歧义。不同客户端（Claude Desktop / WorkBuddy / Cursor 等）对前缀的展示规则可能不同，以客户端工具列表里的实际全名为准。下文示例用裸名仅为可读，实际调用请带前缀。
 
-## 三个工具
+## 五个工具
 
 | 工具 | action | 说明 |
 |---|---|---|
+| `project` | list / get / create / update / delete | 项目 CRUD（delete 连带清理全部子数据） |
+| `api` | list / get / create / update / delete / copy + list_groups / create_group / update_group / delete_group | 接口定义 CRUD + 接口分组 |
 | `testcase` | list / get / create / update / delete / run | 用例 CRUD + 运行 |
 | `dataset` | list / get / create / update / delete | 数据集 CRUD |
 | `execution` | get / terminate | 查结果 / 终止执行 |
@@ -32,6 +36,42 @@ MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线�
 字段用具名参数承载。`testcase.run` 异步返回 `execution_id`，靠 `execution.get` 查询状态（running/success/failed/terminated）。
 
 ## action 字段对照
+
+### project —— 项目
+
+| action | 说明 | 必填字段 | 可选字段 |
+|---|---|---|---|
+| `list` | 列出项目 | — | — |
+| `get` | 查单个项目 | `project_id` | — |
+| `create` | 新建项目 | `name` | `description` |
+| `update` | 修改项目 | `project_id` | `name`、`description` |
+| `delete` | 删除项目（连带清理项目全部子数据） | `project_id` | — |
+
+`delete` 是重操作，被其它项目用例引用时拒绝。
+
+### api —— 接口定义与分组
+
+接口定义本体：
+
+| action | 说明 | 必填字段 | 可选字段 |
+|---|---|---|---|
+| `list` | 列出接口 | — | `project_id` |
+| `get` | 查单个接口 | `api_id` | — |
+| `create` | 新建接口 | `project_id`、`name`、`code`、`path` | `group_id`、`category`、`method`（默认 POST）、`description`、`request_template`、`headers_template`、`fields` |
+| `update` | 修改接口（未传字段不更新） | `api_id` | 同上可选字段 |
+| `delete` | 删除接口（被用例引用时拒绝） | `api_id` | — |
+| `copy` | 复制接口（code/name 自动加 `_copy` 后缀） | `api_id` | — |
+
+接口分组：
+
+| action | 说明 | 必填字段 | 可选字段 |
+|---|---|---|---|
+| `list_groups` | 列出分组 | `project_id` | — |
+| `create_group` | 新建分组 | `project_id`、`name` | `parent_id` |
+| `update_group` | 修改分组 | `group_id` | `name`、`parent_id` |
+| `delete_group` | 删除分组（非空分组拒绝） | `group_id` | — |
+
+`fields` 每个元素字段：`key`（必填）、`label`、`field_type`（默认 string）、`required`、`default_value`、`remark`、`sort_order`。不暴露 `crypto_config`（加密配置由前端维护）。
 
 ### testcase —— 用例
 
@@ -67,15 +107,18 @@ MCP 客户端会把工具暴露为 `<server_name>__<tool_name>`（双下划线�
 
 ## 调用示例
 
-新建用例：
+新建项目 → 建接口 → 建用例（引用接口）→ 运行：
+
 ```
-testcase(action="create", project_id=1, name="登录用例", env_id=2,
+project(action="create", name="订单系统")
+
+api(action="create", project_id=1, name="创建订单", code="order_create",
+    method="POST", path="/order")
+
+testcase(action="create", project_id=1, name="下单用例", env_id=2,
          dag_config={"nodes": [...], "edges": [...]},
          node_configs=[{"node_id": "n1", "api_id": 10}])
-```
 
-运行用例并查结果（异步两步）：
-```
 run = testcase(action="run", case_id=5)      # 返回 {"execution_id": 123}
 result = execution(action="get", exec_id=123) # 返回 {"status": "running", ...}
 ```
@@ -96,3 +139,5 @@ execution(action="terminate", exec_id=123)
 - `testcase.run` 是异步的：立即返回 `execution_id`，执行在后台线程池跑，靠 `execution.get` 轮询状态。
 - `testcase.create` 会为用例自动建「默认数据集」并绑定，但默认数据集无数据行——执行前需在数据集页完成入参配置（加数据行）。
 - 用例绑定多套数据集时，`run` 必须显式指定 `dataset_id`。
+- `api.create`/`api.update` 校验 `code` 唯一性；`api.delete` 被用例引用时拒绝。
+- `project.delete` 是重操作：连带删除项目全部子数据，被其它项目用例引用时拒绝。
