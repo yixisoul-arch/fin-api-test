@@ -11,6 +11,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
+from typing import Any
 
 from .. import crud, models, schemas
 from ..auth import get_current_user
@@ -60,20 +61,41 @@ def _dag_nodes(dag: dict | None) -> list[dict]:
     return [n for n in (dag or {}).get("nodes", []) if isinstance(n, dict) and n.get("id")]
 
 
+def _effective_configs(db: Session, case) -> dict[str, Any]:
+    """{node_id: 生效节点配置}——引用节点（referenced_case_id）展开为被引用接口用例的
+    节点配置（完全接管：api/提取/断言/契约模板都取被引用用例），普通节点用自身。
+
+    静态校验载荷与参数视图共用：下游引用接口用例产出的变量时，产出集须含被引用
+    用例的提取名，否则 validate_case_configs 会误判悬空拒绝保存；参数视图也据此
+    显示被引用接口的字段（供入参配置）。
+    """
+    struct = {c.node_id: c for c in db.query(models.CaseNodeConfig)
+              .filter(models.CaseNodeConfig.case_id == case.id).all()}
+    ref_ids = {c.referenced_case_id for c in struct.values() if c.referenced_case_id}
+    ref_by_case: dict[int, Any] = {}
+    if ref_ids:
+        for c in db.query(models.CaseNodeConfig).filter(
+                models.CaseNodeConfig.case_id.in_(ref_ids)).all():
+            if c.case_id is not None:
+                ref_by_case.setdefault(c.case_id, c)
+    return {nid: (ref_by_case.get(c.referenced_case_id) if c.referenced_case_id else c)
+            for nid, c in struct.items()}
+
+
 def _build_validation_payload(db: Session, case, ds: models.DataSet,
                               override: dict | None = None) -> list[dict]:
     """组装静态校验载荷：行内 per-node params（可含本次保存覆盖）
-    × 节点配置的 post_extract/assertions（产出集与断言校验需要）。"""
+    × 节点生效的 post_extract/assertions（产出集与断言校验需要；引用节点展开
+    为被引用接口用例的提取与断言）。"""
     nodes_cfg = svc.node_configs(svc.row_data(ds))
     if override:
         nodes_cfg = {**nodes_cfg, **override}
-    struct = {c.node_id: c for c in db.query(models.CaseNodeConfig)
-              .filter(models.CaseNodeConfig.case_id == case.id).all()}
+    eff = _effective_configs(db, case)
     out = []
     for n in _dag_nodes(case.dag_config):
         nid = n["id"]
         rc = nodes_cfg.get(nid) or {}
-        c = struct.get(nid)
+        c = eff.get(nid)
         out.append({
             "node_id": nid,
             "params": rc.get("params") or {},
@@ -174,12 +196,12 @@ def params_view(dataset_id: int, db: Session = Depends(get_db), user: models.Use
     dag_nodes = sorted(_dag_nodes(case.dag_config), key=_read_pos)
     dag_node_ids = {n["id"] for n in dag_nodes}
 
-    struct = {c.node_id: c for c in db.query(models.CaseNodeConfig)
-              .filter(models.CaseNodeConfig.case_id == case.id).all()}
-    api_ids = {c.api_id for c in struct.values() if c.api_id}
+    # 生效节点配置（引用节点展开为被引用接口用例）：api/提取/契约模板都取被引用用例
+    eff = _effective_configs(db, case)
+    api_ids = {c.api_id for c in eff.values() if c.api_id}
     apis = {a.id: a for a in db.query(models.ApiDefinition)
             .filter(models.ApiDefinition.id.in_(api_ids)).all()} if api_ids else {}
-    tpl_ids = {c.contract_template_id for c in struct.values() if c.contract_template_id}
+    tpl_ids = {c.contract_template_id for c in eff.values() if c.contract_template_id}
     templates = {t.id: t.name for t in db.query(models.ApiContractTemplate)
                  .filter(models.ApiContractTemplate.id.in_(tpl_ids)).all()} if tpl_ids else {}
     nodes_cfg = svc.node_configs(svc.row_data(ds))
@@ -187,7 +209,7 @@ def params_view(dataset_id: int, db: Session = Depends(get_db), user: models.Use
     nodes_out: list[schemas.DatasetNodeView] = []
     for n in dag_nodes:
         nid = n["id"]
-        c = struct.get(nid)
+        c = eff.get(nid)
         rc = nodes_cfg.get(nid) or {}
         api = apis.get(c.api_id) if (c and c.api_id) else None
         # ORM ApiField → dict（fields 声明为 list[dict]，直接传 ORM 对象序列化会 500）

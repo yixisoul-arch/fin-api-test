@@ -81,6 +81,42 @@ def _validate_node_envs(db: Session, case, data) -> None:
                      f"与接口所在项目 ({api_project}) 不一致——跨系统节点须绑定接口所属项目的环境")
 
 
+def _validate_node_refs(db: Session, case, data) -> None:
+    """接口用例引用校验（完全接管语义，2026-12-10）：
+
+    1. api_id 与 referenced_case_id 互斥；
+    2. referenced_case_id 须指向存在的用例，且该用例恰好一个节点（接口用例形态）；
+    3. 被引用用例的节点不得再带 referenced_case_id（禁止嵌套，杜绝环）。
+    校验失败一律 400 定位到具体节点。
+    """
+    node_configs = getattr(data, "node_configs", None) or []
+    case_id = getattr(case, "id", None) if case is not None else None
+    for nc in node_configs:
+        ref_id = getattr(nc, "referenced_case_id", None)
+        api_id = getattr(nc, "api_id", None)
+        if ref_id is not None and api_id is not None:
+            raise HTTPException(
+                400, f"节点 {nc.node_id} 不能同时绑定接口与引用接口用例"
+                     f"（api_id 与 referenced_case_id 互斥）")
+        if ref_id is None:
+            continue
+        if case_id is not None and ref_id == case_id:
+            raise HTTPException(400, f"节点 {nc.node_id} 不能引用用例自身")
+        ref_case = crud.get_testcase(db, ref_id)
+        if not ref_case:
+            raise HTTPException(400, f"节点 {nc.node_id} 引用的接口用例不存在: {ref_id}")
+        ref_nodes = (db.query(models.CaseNodeConfig)
+                     .filter(models.CaseNodeConfig.case_id == ref_id).all())
+        if len(ref_nodes) != 1:
+            raise HTTPException(
+                400, f"节点 {nc.node_id} 引用的用例「{ref_case.name}」不是接口用例"
+                     f"（须恰好一个节点，当前 {len(ref_nodes)} 个）")
+        if ref_nodes[0].referenced_case_id is not None:
+            raise HTTPException(
+                400, f"节点 {nc.node_id} 引用的接口用例「{ref_case.name}」的节点"
+                     f"又引用了其它接口用例（禁止嵌套）")
+
+
 @router.post("", response_model=schemas.TestCaseOut)
 def create(data: schemas.TestCaseCreate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     try:
@@ -90,6 +126,7 @@ def create(data: schemas.TestCaseCreate, db: Session = Depends(get_db), user: mo
         raise HTTPException(400, str(e))
     _validate_case_env(db, data)
     _validate_node_envs(db, None, data)
+    _validate_node_refs(db, None, data)
     obj = crud.create_testcase(db, data, user.id)
     # 默认数据集自动初始化（Q7）：新用例自动建「默认数据集」（示例值）并置 bound
     from ..services.dataset_service import ensure_case_dataset
@@ -263,6 +300,8 @@ def update(case_id: int, data: schemas.TestCaseUpdate, db: Session = Depends(get
         _validate_case_env(db, data)
     # 跨系统编排：节点级环境绑定校验（env 与接口项目一致性）
     _validate_node_envs(db, obj, data)
+    # 接口用例引用校验（互斥/存在/单节点/不嵌套）
+    _validate_node_refs(db, obj, data)
     obj = crud.update_testcase(db, obj, data, user.id)
     # 默认数据集初始化/增量（Q7）：无 bound 数据集时自动建+绑定；有 bound 时补画布
     # 新增节点的初始参数（示例值）。数据集绑定改走 PUT /{case_id}/dataset-binding
@@ -388,6 +427,18 @@ def delete(case_id: int, db: Session = Depends(get_db), user: models.User = Depe
     obj = crud.get_testcase(db, case_id)
     if not obj:
         raise HTTPException(404, "用例不存在")
+    # 接口用例引用保护：被其它用例的节点引用时拒绝删除（避免产生悬空引用，
+    # 也符合「破坏性操作确认文案列全连带范围」的约定）
+    refs = (db.query(models.TestCase.name)
+            .join(models.CaseNodeConfig, models.CaseNodeConfig.case_id == models.TestCase.id)
+            .filter(models.CaseNodeConfig.referenced_case_id == case_id)
+            .distinct().all())
+    if refs:
+        names = sorted({n for (n,) in refs})
+        shown = names[:5]
+        preview = "、".join(shown) + (f" 等 {len(names)} 个" if len(names) > 5 else "")
+        raise HTTPException(400, f"用例「{obj.name}」被 {len(names)} 个用例的节点引用"
+                                 f"（{preview}），请先在这些用例的编排里移除对它的引用")
     case_id, case_name = obj.id, obj.name
     # 定时任务随用例在同一个事务里删除；调度器 job 不属于事务，提交成功后再移除
     # （job 漏删时下次触发会发现业务行已不存在而自愈移除）

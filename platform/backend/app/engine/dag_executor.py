@@ -110,6 +110,10 @@ class DagExecutor:
         # 替身路径），此时逐节点查库，与旧行为一致
         self._node_cache: dict[str, Any] | None = None
         self._api_cache: dict[int, Any] | None = None
+        # 被引用接口用例的节点配置预载缓存：referenced_case_id → [节点配置]。
+        # None = 未预载（回退逐条查询）；预载后按 case_id 分组（接口用例约定单节点，
+        # 多节点为非法形态，由 _resolve_referenced_node_config 判 None）
+        self._ref_case_cache: dict[int, list[Any]] | None = None
         # 契约出入收集（Q3 只标注不阻断）：节点 id → {missing/extra}，
         # 执行收尾聚合进 record.summary.contract_gaps 供报告黄条展示
         self._contract_gaps: dict[str, Any] = {}
@@ -383,24 +387,89 @@ class DagExecutor:
         return self.db.query(models.ApiDefinition).filter(
             models.ApiDefinition.id == api_id).first()
 
+    def _resolve_referenced_node_config(self, referenced_case_id: int):
+        """查被引用接口用例的唯一节点配置；非单节点 / 带嵌套引用 → None（无效）。
+
+        预载缓存（_ref_case_cache）命中直接取；否则逐条查库（测试替身路径）。
+        接口用例约定「恰好一个节点」，多节点或 0 节点均为非法形态。
+        """
+        if self._ref_case_cache is not None:
+            rows = self._ref_case_cache.get(referenced_case_id, [])
+        else:
+            try:
+                rows = (self.db.query(models.CaseNodeConfig)
+                        .filter(models.CaseNodeConfig.case_id == referenced_case_id).all())
+            except Exception:
+                rows = []
+        if len(rows) != 1:
+            return None
+        cfg = rows[0]
+        if getattr(cfg, "referenced_case_id", None):
+            return None  # 嵌套引用禁止（第一版），杜绝环
+        return cfg
+
+    def _resolve_effective_node(self, node_id: str, config):
+        """引用展开：节点带 referenced_case_id 时，用被引用接口用例的唯一节点配置
+        完全接管（api/提取/断言/等待/契约模板/环境），返回 (effective_config, api, error)。
+
+        不写库，执行期动态解析 = 引用语义（改接口用例处处同步）。
+        error 非空 = 引用无效（被引用用例不存在/非单节点/其节点又引用了别的用例），
+        由 _execute_node 记为节点失败，不冒泡拖垮整条执行。
+        """
+        if config is None:
+            return None, None, None
+        if not getattr(config, "referenced_case_id", None):
+            api = self._resolve_api(config.api_id) if config.api_id else None
+            return config, api, None
+        ref_cfg = self._resolve_referenced_node_config(config.referenced_case_id)
+        if ref_cfg is None:
+            return config, None, (f"引用的接口用例 #{config.referenced_case_id} 不存在"
+                                  f"或已非单节点（或其节点又引用了其它用例）")
+        effective = SimpleNamespace(
+            node_id=node_id,  # 命名空间仍是当前节点，非被引用用例的节点
+            case_id=config.case_id,
+            api_id=ref_cfg.api_id,  # 以下全部取自被引用用例（完全接管）
+            post_extract=ref_cfg.post_extract or [],
+            assertions=ref_cfg.assertions or [],
+            wait_after_ms=getattr(ref_cfg, "wait_after_ms", 0) or 0,
+            contract_template_id=getattr(ref_cfg, "contract_template_id", None),
+            env_id=getattr(ref_cfg, "env_id", None),
+            referenced_case_id=config.referenced_case_id,
+        )
+        api = self._resolve_api(effective.api_id) if effective.api_id else None
+        return effective, api, None
+
     def _prime_node_cache(self) -> None:
-        """一次性预载本用例全部节点配置与涉企接口定义。
+        """一次性预载本用例全部节点配置、被引用的接口用例节点配置、及涉企接口定义。
 
         消执行期 N+1（每节点 CaseNodeConfig + ApiDefinition 各一次查询）：
-        N 节点用例从 2N 次查询降为固定 2 次。查询失败（测试替身无 all）时
-        缓存保持 None，_resolve_* 回退逐节点查询，行为不变。
+        连同引用展开要读的被引用用例一并预载，执行期零查询。查询失败（测试替身
+        无 all）时缓存保持 None，_resolve_* 回退逐节点查询，行为不变。
         """
         try:
             rows = (self.db.query(models.CaseNodeConfig)
                     .filter(models.CaseNodeConfig.case_id == self.case.id).all())
-            api_ids = sorted({r.api_id for r in rows if r.api_id is not None})
+            self._node_cache = {r.node_id: r for r in rows}
+            # 被引用的接口用例 id（本用例节点 referenced_case_id 集合）
+            ref_ids = sorted({r.referenced_case_id for r in rows
+                              if r.referenced_case_id is not None})
+            ref_rows: list[Any] = []
+            if ref_ids:
+                ref_rows = (self.db.query(models.CaseNodeConfig)
+                            .filter(models.CaseNodeConfig.case_id.in_(ref_ids)).all())
+            self._ref_case_cache = {}
+            for r in ref_rows:
+                self._ref_case_cache.setdefault(r.case_id, []).append(r)
+            # 接口预载：本用例节点 api_id ∪ 被引用用例节点 api_id
+            api_ids = sorted({r.api_id for r in rows if r.api_id is not None}
+                             | {r.api_id for r in ref_rows if r.api_id is not None})
             apis = (self.db.query(models.ApiDefinition)
                     .filter(models.ApiDefinition.id.in_(api_ids)).all()) if api_ids else []
-            self._node_cache = {r.node_id: r for r in rows}
             self._api_cache = {a.id: a for a in apis}
         except Exception as e:
             self._node_cache = None
             self._api_cache = None
+            self._ref_case_cache = None
             print(f"[配置预载] 跳过（查询失败，回退逐节点查询）: {e}")
 
     def _resolve_param_config(self, node_id: str):
@@ -551,9 +620,9 @@ class DagExecutor:
         config = self._resolve_node_config(node_id)
         param_cfg = self._resolve_param_config(node_id)
 
-        api = None
-        if config and config.api_id:
-            api = self._resolve_api(config.api_id)
+        # 引用展开：节点带 referenced_case_id 时以被引用接口用例完全接管
+        # （api/提取/断言/等待/模板/环境），error 非空 = 引用无效（记节点失败）
+        config, api, ref_err = self._resolve_effective_node(node_id, config)
 
         # 契约出入检测（与接口字段比对；只标注不阻断，不改变任何取值行为）。
         # 节点绑定契约模板时按模板 key 集判（check/submit 等同接口不同形态）
@@ -567,6 +636,15 @@ class DagExecutor:
 
         started_at = datetime.now()
         start_ts = time.time()
+
+        # 引用无效 → 产出失败事件（形态校验在保存期已拦，这里执行期兜底防悬空）
+        if ref_err:
+            label = node.get("data", {}).get("label") if isinstance(node.get("data"), dict) else node_id
+            self.sink.record_step(self._step_event(
+                execution_id, node_id, label, "", "", started_at, config,
+                response_body={"error": self._pretty_err(ref_err)},
+            ))
+            return False, 0
 
         # 无配置或无接口定义 → 产出失败事件
         if not api:

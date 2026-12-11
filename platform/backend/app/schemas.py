@@ -466,6 +466,7 @@ class CaseGroupOut(ORMBase):
 class NodeConfigIn(BaseModel):
     node_id: str
     api_id: int | None = None
+    referenced_case_id: int | None = None  # 引用接口用例（单节点用例）ID；与 api_id 互斥（完全接管）
     post_extract: list[dict[str, Any]] = []
     assertions: list[dict[str, Any]] = []
     wait_after_ms: int = 0
@@ -478,6 +479,7 @@ class NodeConfigOut(ORMBase):
     case_id: int
     node_id: str
     api_id: int | None = None
+    referenced_case_id: int | None = None  # 引用接口用例（单节点用例）ID；非空即引用实例
     post_extract: list[dict[str, Any]] = []
     assertions: list[dict[str, Any]] = []
     wait_after_ms: int = 0

@@ -14,7 +14,13 @@
           <el-form-item label="节点ID">
             <el-input :model-value="draft.node_id" disabled />
           </el-form-item>
-          <el-form-item label="绑定接口" required>
+          <el-form-item label="绑定来源">
+            <el-radio-group v-model="bindMode" @change="onBindModeChange">
+              <el-radio-button value="api">绑接口</el-radio-button>
+              <el-radio-button value="ref">引用接口用例</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="!isRef" label="绑定接口" required>
             <el-select v-model="draft.api_id" placeholder="选择接口（必选）" filterable style="width: 100%">
               <el-option-group
                 v-for="g in apiGroupsByProject"
@@ -30,6 +36,12 @@
               </el-option-group>
             </el-select>
           </el-form-item>
+          <el-form-item v-else label="接口用例" required>
+            <el-select v-model="draft.referenced_case_id" placeholder="选择接口用例（单节点用例）" filterable style="width: 100%">
+              <el-option v-for="c in apiCaseOptions" :key="c.id" :label="c.label" :value="c.id" />
+            </el-select>
+            <div class="readonly-note">🔒 完全接管：断言与后置提取来自接口用例，本节点不可编辑；修改请前往接口用例本身，改动将同步到所有引用点。</div>
+          </el-form-item>
           <!-- 节点级环境绑定：默认跟随（跨项目=项目绑定/该项目默认环境；原生=用例环境） -->
           <el-form-item>
             <template #label>执行环境<HintTip content="节点级环境例外：默认跟随即可——跨项目节点用该项目在用例列表「执行环境」列所选环境（无绑定时用该项目默认环境），原生项目节点用用例绑定环境。仅当本节点需要不同于上述默认的环境时才在此显式指定" /></template>
@@ -38,6 +50,7 @@
               placeholder="跟随项目/用例环境"
               clearable
               style="width: 100%"
+              :disabled="isRef"
             >
               <el-option
                 v-for="e in nodeEnvOptions"
@@ -56,6 +69,7 @@
               :step-strict="false"
               controls-position="right"
               style="width: 180px"
+              :disabled="isRef"
             />
             <span class="wait-unit">ms</span>
           </el-form-item>
@@ -67,7 +81,7 @@
               placeholder="全量字段（未绑定）"
               clearable
               style="width: 100%"
-              :disabled="!draft.api_id"
+              :disabled="isRef || !draft.api_id"
             >
               <el-option
                 v-for="t in templates"
@@ -80,11 +94,11 @@
         </el-form>
       </el-tab-pane>
 
-      <el-tab-pane label="后置提取" name="extract">
+      <el-tab-pane label="后置提取" name="extract" :disabled="isRef">
         <PostExtractTable v-model="draft.post_extract" :ref-groups="refGroups" />
       </el-tab-pane>
 
-      <el-tab-pane label="断言规则" name="assert">
+      <el-tab-pane label="断言规则" name="assert" :disabled="isRef">
         <AssertionTable v-model="draft.assertions" :ref-groups="refGroups" />
         <div class="tip-with-help">
           <el-button text size="small" class="help-link" @click="store.openCoreCapability('assertion')">
@@ -110,7 +124,7 @@ import PostExtractTable from './PostExtractTable.vue'
 import HintTip from './HintTip.vue'
 import AssertionTable from './AssertionTable.vue'
 import { useAppStore } from '@/stores'
-import { apiApi, type ApiContractTemplate, type ApiDef, type Environment, type NodeConfig } from '@/api'
+import { apiApi, type ApiContractTemplate, type ApiDef, type Environment, type NodeConfig, type TestCase } from '@/api'
 import type { RefVarGroup } from './VarRefSelect.vue'
 
 const store = useAppStore()
@@ -122,6 +136,8 @@ const props = defineProps<{
   /** 各项目环境表（节点级环境绑定数据源）：projectId → 该项目环境列表 */
   envsByProject?: Record<number, Environment[]>
   refGroups?: RefVarGroup[]
+  /** 可引用的接口用例列表（单节点用例；由设计器拉取，已排除当前用例自身） */
+  apiCases?: TestCase[]
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
@@ -145,6 +161,41 @@ watch(
   },
   { immediate: true },
 )
+
+// 绑定来源：由草稿里是否带 referenced_case_id 推导；切换时清空另一侧的字段（完全接管）
+const bindMode = ref<'api' | 'ref'>('api')
+watch(
+  () => draft.value,
+  (d) => {
+    if (d) bindMode.value = d.referenced_case_id ? 'ref' : 'api'
+  },
+  { immediate: true },
+)
+const isRef = computed(() => bindMode.value === 'ref')
+
+function onBindModeChange(mode: 'api' | 'ref') {
+  if (!draft.value) return
+  if (mode === 'ref') {
+    // 完全接管：清空节点自身结构字段，只留 referenced_case_id
+    draft.value.api_id = null
+    draft.value.post_extract = []
+    draft.value.assertions = []
+    draft.value.contract_template_id = null
+    draft.value.env_id = null
+  } else {
+    draft.value.referenced_case_id = null
+  }
+}
+
+// 接口用例选择项：名称 + 接口 method/path（供引用态展示）
+const apiCaseOptions = computed(() => {
+  return (props.apiCases || []).map((c) => {
+    const nc = c.node_configs?.[0]
+    const api = nc?.api_id ? props.apis.find((a) => a.id === nc.api_id) : null
+    const apiLabel = api ? `${api.method} ${api.path}` : ''
+    return { id: c.id, name: c.name, label: apiLabel ? `${c.name}（${apiLabel}）` : c.name }
+  })
+})
 
 // 当前节点绑定接口的请求字段说明已随「入参来源/前置处理」两 tab 迁至数据集页（入参唯一收敛）
 
@@ -231,7 +282,12 @@ watch(
 
 function onSave() {
   if (!draft.value) return
-  if (!draft.value.api_id) {
+  if (isRef.value) {
+    if (!draft.value.referenced_case_id) {
+      ElMessage.warning('请先选择要引用的接口用例')
+      return
+    }
+  } else if (!draft.value.api_id) {
     ElMessage.warning('请先绑定接口，未绑定接口的节点不会执行')
     return
   }
@@ -286,6 +342,17 @@ function onSave() {
   margin-left: 8px;
   color: var(--app-text-muted);
   font-size: 13px;
+}
+/* 引用接口用例的完全接管提示（form-item 内） */
+.readonly-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-primary);
+  background: var(--app-hover);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-xs);
+  padding: 6px 10px;
 }
 /* 跨项目节点未绑环境的内联警示（form-item 内，宽度自适应） */
 .env-warn {

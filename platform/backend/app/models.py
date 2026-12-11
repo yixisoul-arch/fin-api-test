@@ -236,7 +236,9 @@ class TestCase(Base):
     project: Mapped["Project"] = relationship("Project", back_populates="test_cases")
     group: Mapped["CaseGroup | None"] = relationship("CaseGroup", back_populates="cases")
     env: Mapped["Environment | None"] = relationship("Environment")
-    node_configs: Mapped[list["CaseNodeConfig"]] = relationship("CaseNodeConfig", back_populates="case", cascade="all, delete-orphan")
+    node_configs: Mapped[list["CaseNodeConfig"]] = relationship(
+        "CaseNodeConfig", back_populates="case", cascade="all, delete-orphan",
+        foreign_keys="CaseNodeConfig.case_id")
     executions: Mapped[list["ExecutionRecord"]] = relationship("ExecutionRecord", back_populates="case", cascade="all, delete-orphan")
 
 
@@ -339,6 +341,10 @@ class CaseNodeConfig(Base):
     case_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("test_cases.id"), comment="所属用例ID")
     node_id: Mapped[str] = mapped_column(String(100), nullable=False, comment="DAG 节点唯一ID")
     api_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("api_definitions.id"), comment="关联接口ID")
+    referenced_case_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("test_cases.id"), nullable=True, index=True,
+        comment="引用接口用例（单节点用例）ID；非空时本节点是接口用例的引用实例，"
+                "api_id/post_extract/assertions/env_id 等一律以被引用用例为准（完全接管，引用语义）")
     post_extract: Mapped[Any] = mapped_column(JSON, default=list, comment="后置提取规则列表：[{name, source, jsonpath, sql, field}]")
     assertions: Mapped[Any] = mapped_column(JSON, default=list, comment="断言规则列表：[{type, path, expected, sql, ...}]")
     wait_after_ms: Mapped[int] = mapped_column(Integer, default=0, comment="当前节点执行完后到下一节点请求前的等待毫秒数，默认0")
@@ -350,7 +356,8 @@ class CaseNodeConfig(Base):
         comment="节点级环境绑定（跨系统编排）：指向接口所属项目的环境，"
                 "执行时该节点用此环境的 base_url/登录态/DB；NULL=沿用用例环境")
 
-    case: Mapped["TestCase"] = relationship("TestCase", back_populates="node_configs")
+    case: Mapped["TestCase"] = relationship("TestCase", back_populates="node_configs",
+                                             foreign_keys="CaseNodeConfig.case_id")
     api: Mapped["ApiDefinition | None"] = relationship("ApiDefinition")
     env: Mapped["Environment | None"] = relationship("Environment")
 

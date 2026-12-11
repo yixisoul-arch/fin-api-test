@@ -275,6 +275,7 @@ export interface AssertionSpec {
 }
 export interface NodeConfig {
   id?: number; case_id?: number; node_id: string; api_id?: number | null
+  referenced_case_id?: number | null  // 引用接口用例（单节点用例）ID；非空即引用实例，与 api_id 互斥
   post_extract: PostExtractSpec[]; assertions: AssertionSpec[]
   wait_after_ms?: number
   contract_template_id?: number | null  // 契约模板绑定；null=隐式全量字段

@@ -14005,6 +14005,17 @@
             ],
             "title": "Api Id"
           },
+          "referenced_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referenced Case Id"
+          },
           "post_extract": {
             "items": {
               "additionalProperties": true,
@@ -14081,6 +14092,17 @@
               }
             ],
             "title": "Api Id"
+          },
+          "referenced_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referenced Case Id"
           },
           "post_extract": {
             "items": {

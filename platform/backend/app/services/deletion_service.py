@@ -84,6 +84,9 @@ def delete_project(db: Session, project: models.Project) -> DeleteResult:
         refs.append(models.CaseNodeConfig.env_id.in_(env_ids))
     if template_ids:
         refs.append(models.CaseNodeConfig.contract_template_id.in_(template_ids))
+    if case_ids:
+        # 接口用例复用：其它项目用例的节点 referenced_case_id 引用了本项目用例
+        refs.append(models.CaseNodeConfig.referenced_case_id.in_(case_ids))
     if refs:
         foreign = db.query(models.TestCase.name).join(
             models.CaseNodeConfig, models.CaseNodeConfig.case_id == models.TestCase.id,
@@ -92,7 +95,7 @@ def delete_project(db: Session, project: models.Project) -> DeleteResult:
             names = sorted({n for (n,) in foreign})
             raise ResourceInUseError(
                 f"项目「{project.name}」被其它项目的用例引用（{_preview(names)}），"
-                "请先在这些用例的编排里移除引用本项目的接口、环境或契约模板的节点")
+                "请先在这些用例的编排里移除引用本项目的接口、环境、契约模板或接口用例的节点")
 
     # 2) 清理不在 ORM 级联链上的子数据（同一事务，不提交）
     schedule_ids = _schedule_ids(db, case_ids=case_ids, env_ids=env_ids)

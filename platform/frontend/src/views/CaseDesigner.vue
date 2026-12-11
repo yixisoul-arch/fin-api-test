@@ -162,6 +162,7 @@
       :apis="allApis"
       :envs-by-project="envsByProject"
       :ref-groups="refGroups"
+      :api-cases="apiCases"
       @save="onConfigSave"
     />
 
@@ -251,6 +252,29 @@ const allApiDefs = ref<ApiDef[]>([])
 const apiGroupsByProject = ref<Record<number, ApiGroup[]>>({})
 const envsByProject = ref<Record<number, Environment[]>>({})
 const allApis = allApiDefs
+// 可引用的接口用例列表（单节点用例，排除当前用例自身）；节点抽屉「引用接口用例」数据源
+const apiCases = ref<TestCase[]>([])
+
+async function loadApiCases() {
+  const pid = store.currentProjectId
+  if (!pid) {
+    apiCases.value = []
+    return
+  }
+  try {
+    const all = await caseApi.list(pid)
+    apiCases.value = all.filter((c) => {
+      if (caseData.value.id && c.id === caseData.value.id) return false  // 排除自身
+      const nodes = c.dag_config?.nodes || []
+      const ncs = c.node_configs || []
+      // 接口用例 = 单节点、该节点绑接口（不引用别的用例）
+      return nodes.length === 1 && ncs.length === 1
+        && !!ncs[0].api_id && !ncs[0].referenced_case_id
+    })
+  } catch {
+    apiCases.value = []
+  }
+}
 // 面板树数据 = 选中项目的接口（apiList 保持原名：下游 apisOf/计数/空态全部沿用）
 const apiList = computed<ApiDef[]>(() =>
   allApiDefs.value.filter((a) => a.project_id === selectedApiProject.value))
@@ -430,6 +454,12 @@ async function loadCase(id: number) {
   // 加载节点时，用最新接口信息同步节点的 label/method/path
   // 避免接口名称修改后，用例内节点的旧名称仍残留
   nodes.value = (c.dag_config?.nodes || []).map((n: any) => {
+    if (n.data?.referenced_case_id) {
+      // 引用接口用例节点：label 已是接口用例名（保存时写入），只同步被引用接口的 method/path
+      const apiId = n.data?.api_id
+      const api = apiId ? allApis.value.find(a => a.id === apiId) : null
+      return { ...n, data: { ...n.data, api_method: api?.method, api_path: api?.path } }
+    }
     const apiId = n.data?.api_id
     const api = apiId ? allApis.value.find(a => a.id === apiId) : null
     if (!api) return { ...n }
@@ -445,6 +475,8 @@ async function loadCase(id: number) {
   // 导致「打开即脏」误弹未保存提示。须等 watch 回调跑完（nextTick 后）再复位（与 EnvEdit 同法）
   await nextTick()
   dirty.value = false
+  // 可引用的接口用例列表（排除当前用例自身）
+  loadApiCases()
 }
 
 function onBack() {
@@ -648,18 +680,32 @@ function onNodesPasted(mapping: { oldId: string; newId: string }[]) {
 function onConfigSave(_config: NodeConfig) {
   const idx = configs.value.findIndex((c) => c.node_id === _config.node_id)
   if (idx >= 0) configs.value[idx] = { ..._config }
-  // 换绑接口：同步画布名称/method/path 与 data.api_id。
-  // 运行时按 node_configs.api_id 取接口（dag_executor._resolve_node_config），
-  // 若此处不同步，保存的 dag_config 残留旧 api_id，重开用例时 loadCase 会把名称刷回旧接口
+  // 同步画布节点 data 与名称。运行时按 node_configs 取接口/被引用用例
+  //（dag_executor._resolve_effective_node），若此处不同步，保存的 dag_config 残留旧值，
+  // 重开用例时 loadCase 会把名称刷回旧接口
   const nd = nodes.value.find((n) => n.id === _config.node_id)
-  if (nd && _config.api_id) {
-    const api = allApis.value.find((a) => a.id === _config.api_id)
-    if (api) {
-      nd.data.label = api.name
-      nd.data.api_id = api.id
-      nd.data.api_method = api.method
-      nd.data.api_path = api.path
-      nd.label = api.name
+  if (nd) {
+    if (_config.referenced_case_id) {
+      // 引用接口用例：节点名 = 接口用例名，data 记录 referenced_case_id + 被引用接口信息
+      const apiCase = apiCases.value.find((c) => c.id === _config.referenced_case_id)
+      const nc = apiCase?.node_configs?.[0]
+      const api = nc?.api_id ? allApis.value.find((a) => a.id === nc.api_id) : null
+      nd.data.label = apiCase?.name || `接口用例#${_config.referenced_case_id}`
+      nd.data.referenced_case_id = _config.referenced_case_id
+      nd.data.api_id = api?.id || null
+      nd.data.api_method = api?.method
+      nd.data.api_path = api?.path
+      nd.label = nd.data.label
+    } else if (_config.api_id) {
+      const api = allApis.value.find((a) => a.id === _config.api_id)
+      if (api) {
+        nd.data.label = api.name
+        nd.data.api_id = api.id
+        nd.data.api_method = api.method
+        nd.data.api_path = api.path
+        nd.label = api.name
+      }
+      nd.data.referenced_case_id = null
     }
   }
   dirty.value = true
@@ -779,6 +825,9 @@ function onKeydown(e: KeyboardEvent) {
 watch(() => store.currentProjectId, async (pid) => {
   selectedApiProject.value = pid
   await loadApis()
+  // 直接刷新/深链进入时，loadCase 先于 loadProjects 完成，loadApiCases 拿不到
+  // currentProjectId 会空转；等它恢复后再补拉一次可引用的接口用例列表
+  if (caseData.value.id) loadApiCases()
 })
 </script>
 

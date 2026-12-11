@@ -18,6 +18,11 @@
         <el-button style="margin-left: 12px" @click="importVisible = true">导入</el-button>
       </div>
       <div class="head-right">
+        <el-select v-model="filterType" style="width: 130px" @change="resetPages">
+          <el-option label="全部类型" value="all" />
+          <el-option label="接口用例" value="api" />
+          <el-option label="场景用例" value="scene" />
+        </el-select>
         <el-select
           v-model="filterCreator"
           style="width: 140px"
@@ -154,6 +159,15 @@
                   popper-class="app-tip"
                 >
                   <el-tag size="small" effect="plain" class="cross-mark">跨系统</el-tag>
+                </el-tooltip>
+                <!-- 接口用例徽标：单节点原子用例（可被场景用例的节点引用复用） -->
+                <el-tooltip
+                  v-if="isApiCase(row)"
+                  content="接口用例：单节点原子用例，可被场景用例的节点引用复用"
+                  placement="top"
+                  popper-class="app-tip"
+                >
+                  <el-tag size="small" effect="plain" type="info" class="case-type-mark">接口用例</el-tag>
                 </el-tooltip>
               </template>
             </el-table-column>
@@ -321,6 +335,15 @@
                   popper-class="app-tip"
                 >
                   <el-tag size="small" effect="plain" class="cross-mark">跨系统</el-tag>
+                </el-tooltip>
+                <!-- 接口用例徽标：单节点原子用例（可被场景用例的节点引用复用） -->
+                <el-tooltip
+                  v-if="isApiCase(row)"
+                  content="接口用例：单节点原子用例，可被场景用例的节点引用复用"
+                  placement="top"
+                  popper-class="app-tip"
+                >
+                  <el-tag size="small" effect="plain" type="info" class="case-type-mark">接口用例</el-tag>
                 </el-tooltip>
               </template>
             </el-table-column>
@@ -623,13 +646,27 @@ const filterCreator = ref<number | null>(null)
 const filterUpdater = ref<number | null>(null)
 const loading = ref(false)
 const keyword = ref('')
+// 用例类型筛选：接口用例（单节点原子用例）/ 场景用例（多节点）
+const filterType = ref<'all' | 'api' | 'scene'>('all')
+
+// 接口用例判定：与 CaseDesigner.loadApiCases 同口径 —— 单节点、该节点绑接口且不引用别的用例
+function isApiCase(row: TestCase): boolean {
+  const nodes = row.dag_config?.nodes || []
+  const ncs = row.node_configs || []
+  return nodes.length === 1 && ncs.length === 1
+    && !!ncs[0].api_id && !ncs[0].referenced_case_id
+}
 
 const filteredList = computed(() => {
-  if (!keyword.value) return list.value
+  // 先按用例类型过滤，再按关键词过滤（与筛选框+搜索框联动语义一致）
+  let result = list.value
+  if (filterType.value === 'api') result = result.filter(c => isApiCase(c))
+  else if (filterType.value === 'scene') result = result.filter(c => (c.dag_config?.nodes?.length || 0) >= 2)
+  if (!keyword.value) return result
   // 搜索范围与 placeholder 一致：名称 / ID / 描述
   const kw = keyword.value.toLowerCase()
   const kwNum = Number(keyword.value)
-  return list.value.filter(c =>
+  return result.filter(c =>
     c.name.toLowerCase().includes(kw) ||
     (!Number.isNaN(kwNum) && kw !== '' && c.id === kwNum) ||
     (c.description || '').toLowerCase().includes(kw),
@@ -1270,6 +1307,7 @@ async function onGroupsChanged(kind: 'add' | 'rename' | 'delete' | 'reorder') {
 // 项目切换时：重置筛选并回第 1 页（统一行为，避免携带旧项目筛选）
 watch(() => store.currentProjectId, () => {
   keyword.value = ''
+  filterType.value = 'all'
   filterCreator.value = null
   filterUpdater.value = null
   resetPages()
@@ -1419,6 +1457,11 @@ function onGlobalKey(e: KeyboardEvent) {
 }
 /* 跨系统用例徽标（名称列） */
 .cross-mark {
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+/* 接口用例徽标（名称列）：与「跨系统」并列 */
+.case-type-mark {
   margin-left: 6px;
   vertical-align: 1px;
 }
