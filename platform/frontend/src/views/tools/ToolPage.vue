@@ -5,9 +5,12 @@
         <div class="card-head">
           <router-link to="/tools" class="back-link" aria-label="返回工具箱">
             <el-icon><ArrowLeft /></el-icon>
+            <span>工具箱</span>
           </router-link>
-          <span class="title">{{ title }}</span>
-          <span class="sub">{{ sub }}</span>
+          <div class="heading-copy">
+            <h1 class="title">{{ title }}</h1>
+            <p v-if="sub" class="sub">{{ sub }}</p>
+          </div>
         </div>
       </template>
       <slot />
@@ -23,28 +26,34 @@ defineProps<{ title: string; sub?: string }>()
 
 <style scoped>
 .tool-page {
-  padding: 16px;
+  padding: 20px;
   height: 100%;
   overflow: auto;
   background: var(--app-bg);
 }
 .main-card {
-  max-width: 1100px;
+  max-width: 1280px;
   margin: 0 auto;
 }
 .card-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 18px;
   flex-wrap: wrap;
 }
-/* 返回链接与基线对齐的图标竖直居中 */
+.heading-copy {
+  min-width: 0;
+}
 .back-link {
-  align-self: center;
   display: inline-flex;
-  padding: 3px;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
   border-radius: var(--app-radius-sm);
   color: var(--app-text-muted);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
   transition: color 0.15s ease, background 0.15s ease;
 }
 .back-link:hover,
@@ -54,12 +63,16 @@ defineProps<{ title: string; sub?: string }>()
   outline: none;
 }
 .card-head .title {
-  font-size: 15px;
-  font-weight: 600;
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 650;
   color: var(--app-text);
 }
 .card-head .sub {
-  font-size: 12px;
+  margin: 4px 0 0;
+  font-size: 13px;
   color: var(--app-text-muted);
+  line-height: 1.5;
 }
 </style>

@@ -84,11 +84,11 @@
     <div class="canvas-wrap">
       <div class="canvas-toolbar">
         <div class="toolbar-left">
-          <el-button link @click="onBack">
+          <el-button link class="back-button" @click="onBack">
             <el-icon><ArrowLeft /></el-icon>返回列表
           </el-button>
-          <el-input v-model="caseData.name" style="width: 260px" placeholder="用例名称" />
-          <el-input v-model="caseData.description" style="width: 260px" placeholder="用例描述（可选）" />
+          <el-input v-model="caseData.name" class="case-name-input" placeholder="用例名称" />
+          <el-input v-model="caseData.description" class="case-description-input" placeholder="用例描述（可选）" />
         </div>
         <div class="toolbar-right">
           <span class="dirty-tip">{{ dirty ? '有未保存改动' : '已保存' }}</span>
@@ -834,8 +834,9 @@ watch(() => store.currentProjectId, async (pid) => {
 <style scoped>
 .designer {
   display: flex;
-  gap: 12px;
-  height: calc(100vh - 100px);
+  gap: 16px;
+  height: 100%;
+  min-height: 0;
 }
 /* 加载失败块：根容器是横向 flex，独占一行撑满宽（否则被压成窄条） */
 .designer > .app-load-error {
@@ -844,7 +845,8 @@ watch(() => store.currentProjectId, async (pid) => {
   margin: 0 20px;
 }
 .api-panel {
-  width: 280px;
+  width: 296px;
+  flex: 0 0 296px;
   background: var(--app-card);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
@@ -988,7 +990,7 @@ watch(() => store.currentProjectId, async (pid) => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   min-width: 0;
 }
 /* 画布本体层：顶栏之外的部分（画布 + 浮动工具条 + 快捷键提示）。
@@ -1001,6 +1003,10 @@ watch(() => store.currentProjectId, async (pid) => {
   flex-direction: column;
   gap: 8px;
   position: relative; /* 浮动工具条定位基准 */
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: 0 0 var(--app-radius) var(--app-radius);
+  background: var(--app-card);
 }
 /* 画布浮动工具条：贴画布右上角（自动布局/连线/拆分），顶栏因此只留主流程四件 */
 .canvas-float-bar {
@@ -1057,31 +1063,37 @@ watch(() => store.currentProjectId, async (pid) => {
 }
 .canvas-toolbar {
   display: flex;
-  flex-wrap: wrap; /* 平板窄视口：左右两组换行而非溢出裁剪 */
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 12px;
   background: var(--app-card);
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius);
-  padding: 10px 14px;
+  border-radius: var(--app-radius) var(--app-radius) 0 0;
+  padding: 10px 12px;
 }
 .toolbar-left {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
-/* 允许收缩（覆盖模板内联 260px 的刚性），窄屏降至 min-width */
-.toolbar-left :deep(.el-input) {
-  flex: 0 1 260px;
-  min-width: 140px;
+.toolbar-left :deep(.case-name-input) {
+  flex: 0 1 220px;
+  min-width: 170px;
+}
+.toolbar-left :deep(.case-description-input) {
+  flex: 0 1 200px;
+  min-width: 150px;
 }
 .toolbar-right {
   display: flex;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .toolbar-right :deep(.el-select) {
   flex: 0 1 160px;
@@ -1122,7 +1134,7 @@ watch(() => store.currentProjectId, async (pid) => {
 }
 :deep(.canvas-wrap .dag-canvas) {
   flex: 1;
-  border: 1px solid var(--app-border);
+  border: 0;
 }
 /* ===== 拆分确认弹窗 ===== */
 .split-tip {

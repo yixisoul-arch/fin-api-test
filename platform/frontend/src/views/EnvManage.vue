@@ -3,6 +3,7 @@
     <div class="page-head">
       <div class="head-left">
         <span class="page-title">环境配置</span>
+        <span v-if="!loading && !loadError" class="page-count">{{ list.length }} 个环境</span>
         <el-button type="primary" @click="onCreate">+ 新建环境</el-button>
       </div>
       <div class="head-right">
@@ -322,6 +323,11 @@ onMounted(() => {
   flex-direction: column;
   height: 100%;
   background: var(--app-bg);
+}
+.page-count {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .table-wrap {
   flex: 1;

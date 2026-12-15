@@ -5,6 +5,12 @@
         <span class="page-title">操作日志</span>
       </div>
       <div class="head-right">
+        <el-button type="warning" plain @click="openCleanup">清理旧日志</el-button>
+      </div>
+    </div>
+
+    <section class="filters-panel" aria-label="操作日志筛选">
+      <div class="filter-fields">
         <el-select v-model="filterUserId" placeholder="操作人" clearable filterable style="width: 140px" @change="load">
           <el-option v-for="u in users" :key="u.id" :label="u.name" :value="u.id" />
         </el-select>
@@ -35,11 +41,12 @@
           style="width: 340px"
           @change="load"
         />
+      </div>
+      <div class="filter-actions">
         <el-button @click="resetFilter">重置</el-button>
         <el-button @click="load">刷新</el-button>
-        <el-button type="warning" plain @click="openCleanup">清理旧日志</el-button>
       </div>
-    </div>
+    </section>
 
     <el-card shadow="never" class="table-card">
       <div v-if="loadError" class="app-load-error">
@@ -87,7 +94,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <div class="table-tip">仅显示最近 500 条</div>
+      <div class="table-tip">显示 {{ logs.length }} 条记录 · 最多保留最近 500 条</div>
       <div class="pagination-wrap">
         <el-pagination
           v-model:current-page="page"
@@ -102,7 +109,7 @@
     </el-card>
 
     <!-- 操作详情对话框：完整文本 + 复制（表格内单行截断，长变更列表看不全） -->
-    <el-dialog v-model="detailVisible" title="操作详情" width="min(560px, 92vw)" align-center>
+    <el-dialog v-model="detailVisible" title="操作详情" width="560px" align-center>
       <div v-if="detailRow" class="detail-meta">
         <el-tag :type="actionTagType(detailRow.action)" effect="light" size="small">{{ actionText(detailRow.action) }}</el-tag>
         <span>{{ detailRow.username || '未知' }}</span>
@@ -191,8 +198,8 @@ async function load() {
     }
     logs.value = await logApi.list(params)
     page.value = 1
-  } catch (e: any) {
-    loadError.value = e?.message || '加载失败'
+  } catch {
+    loadError.value = '操作日志暂时无法加载，请稍后重试。'
   } finally {
     loading.value = false
   }
@@ -287,6 +294,32 @@ onMounted(() => {
   gap: 12px;
   height: 100%;
 }
+.filters-panel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--app-card);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-lg);
+}
+.filter-fields {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: repeat(3, minmax(130px, 1fr)) minmax(280px, 1.7fr);
+  gap: 10px;
+}
+.filter-fields > * {
+  width: 100% !important;
+  min-width: 0;
+}
+.filter-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
 .detail-empty {
   color: var(--app-text-muted);
 }
@@ -337,8 +370,12 @@ onMounted(() => {
   margin-top: 8px;
   font-size: 12px;
   color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 .table-card {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   background: var(--app-card);
   border-radius: var(--app-radius-lg);
 }

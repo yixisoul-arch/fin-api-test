@@ -51,7 +51,10 @@ const error = ref('')
 
 watch(token, (v) => {
   error.value = ''
-  if (!v.trim()) return
+  if (!v.trim()) {
+    decoded.value = null
+    return
+  }
   try {
     decoded.value = decodeJwt(v)
   } catch (e: any) {

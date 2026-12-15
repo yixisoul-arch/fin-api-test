@@ -1016,7 +1016,10 @@ function onKeydown(e: KeyboardEvent) {
   overflow: auto;
 }
 .basic-panel {
-  width: 360px;
+  flex: 0 0 320px;
+  position: sticky;
+  top: 16px;
+  align-self: flex-start;
   background: var(--app-card-solid);
   border-radius: var(--app-radius-lg);
   padding: 20px;
@@ -1126,10 +1129,12 @@ function onKeydown(e: KeyboardEvent) {
   font-size: 14px;
   font-weight: 600;
   color: var(--app-text);
-  margin-bottom: 16px;
   display: flex;
   align-items: center;
   gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--app-border);
 }
 .help-link {
   margin-left: auto;

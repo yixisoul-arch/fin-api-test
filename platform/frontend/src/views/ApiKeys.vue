@@ -3,6 +3,8 @@
     <div class="page-head">
       <div class="head-left">
         <span class="page-title">API 密钥</span>
+        <HintTip content="供 Jenkins、CI 或脚本触发平台接口执行。请求使用 Authorization: Bearer fin_xxx 或 X-API-Key: fin_xxx 均可；密钥权限沿用创建人。明文仅创建时展示一次，遗失后需吊销并重新创建。" />
+        <span v-if="!loading && !loadError" class="page-count">{{ keys.length }} 个密钥</span>
         <el-button type="primary" @click="openCreate">+ 新建密钥</el-button>
       </div>
       <div class="head-right">
@@ -12,19 +14,6 @@
         <el-button @click="load">刷新</el-button>
       </div>
     </div>
-
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      class="usage-tip"
-      title="密钥供外部系统（Jenkins / CI / 脚本）调用平台接口触发执行"
-    >
-      <template #default>
-        认证两种方式任选其一：<code>Authorization: Bearer fin_xxx</code> 或 <code>X-API-Key: fin_xxx</code>；
-        密钥身份 = 创建人身份（member 创建的密钥只有 member 权限）；明文仅创建时展示一次，丢失只能删旧建新。
-      </template>
-    </el-alert>
 
     <div class="table-wrap">
       <el-card shadow="never" class="card">
@@ -122,6 +111,7 @@ import { useAppStore } from '@/stores'
 import { formatTime } from '@/utils/format'
 import { copyText } from '@/utils/clipboard'
 import EmptyState from '@/components/EmptyState.vue'
+import HintTip from '@/components/HintTip.vue'
 
 const store = useAppStore()
 
@@ -207,13 +197,24 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.usage-tip {
-  margin-bottom: 12px;
+.page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
-.usage-tip code {
-  background: var(--el-fill-color-light);
-  padding: 1px 6px;
-  border-radius: 3px;
+.page-count {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.card {
+  min-width: 0;
 }
 .dim {
   color: var(--el-text-color-placeholder);

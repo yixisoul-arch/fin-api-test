@@ -1,20 +1,14 @@
 <template>
   <div class="toolbox">
-    <el-card shadow="never" class="main-card">
-      <template #header>
-        <div class="card-head">
-          <span class="title">工具箱</span>
-        </div>
-      </template>
-      <div class="tool-grid">
-        <div
+    <header class="page-head">
+      <h1>工具箱</h1>
+    </header>
+    <nav class="tool-grid" aria-label="可用工具">
+        <router-link
           v-for="t in TOOLS"
           :key="t.path"
           class="tool-card"
-          role="link"
-          :tabindex="0"
-          @click="router.push(t.path)"
-          @keydown.enter="router.push(t.path)"
+          :to="t.path"
         >
           <div class="tool-icon">
             <el-icon :size="22"><component :is="t.icon" /></el-icon>
@@ -24,65 +18,68 @@
             <div class="tool-desc">{{ t.desc }}</div>
           </div>
           <el-icon class="tool-arrow"><ArrowRight /></el-icon>
-        </div>
-      </div>
-    </el-card>
+        </router-link>
+    </nav>
   </div>
 </template>
 
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
 import { ArrowRight } from '@element-plus/icons-vue'
 import { TOOLS } from '@/constants/tools'
-
-const router = useRouter()
 </script>
 
 <style scoped>
 .toolbox {
-  padding: 16px;
+  padding: 22px 24px;
   height: 100%;
   overflow: auto;
   background: var(--app-bg);
 }
-.main-card {
-  max-width: 1100px;
+.page-head {
+  max-width: 1280px;
   margin: 0 auto;
+  padding: 2px 0 18px;
 }
-.card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.card-head .title {
-  font-size: 15px;
-  font-weight: 600;
+.page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.3;
+  font-weight: 650;
   color: var(--app-text);
 }
 .tool-grid {
+  max-width: 1280px;
+  margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
 }
 .tool-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px;
+  min-height: 88px;
+  padding: 16px 18px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-sm);
-  cursor: pointer;
-  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  background: var(--app-card);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
 }
 .tool-card:hover,
 .tool-card:focus-visible {
   border-color: var(--app-primary);
   background: color-mix(in srgb, var(--app-primary) 4%, transparent);
-  outline: none;
+  outline: 2px solid color-mix(in srgb, var(--app-primary) 35%, transparent);
+  outline-offset: 1px;
 }
-.tool-card:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--app-primary) 45%, transparent);
+.tool-card:hover {
+  box-shadow: 0 5px 14px rgb(28 39 60 / 7%);
+  transform: translateY(-1px);
+}
+.tool-card:focus-visible .tool-name {
+  color: var(--app-primary);
 }
 .tool-icon {
   flex-shrink: 0;
@@ -106,7 +103,7 @@ const router = useRouter()
 }
 .tool-desc {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--app-text-muted);
   line-height: 1.5;
   /* 两行截断：长描述不撑爆卡片 */
@@ -128,6 +125,9 @@ const router = useRouter()
   .tool-arrow,
   .tool-card {
     transition: none;
+  }
+  .tool-card:hover {
+    transform: none;
   }
 }
 </style>

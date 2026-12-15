@@ -29,14 +29,24 @@
       <span>{{ loadError }}</span>
       <el-button size="small" @click="load()">重试</el-button>
     </div>
-    <!-- 顶部：紧凑摘要横带（结论 + 分数 + 迷你趋势 + meta/动作），垂直空间让给下方工作区 -->
+    <!-- 顶部摘要先呈现结论与用例身份，指标、趋势和操作各有稳定位置 -->
     <el-card shadow="never" class="summary-card">
-      <!-- 结论章：本页唯一 bold 处。票据审核章式 verdict（双线框 + 结论色 + 记录号） -->
-      <div :class="['verdict-stamp', verdictClass]" aria-label="执行结论">
-        <!-- 全通过粒子迸发（微交互提示词 4，克制版）：以结论章为中心一次性庆祝 -->
-        <BurstFx :active="burstActive" />
-        <span class="stamp-text">{{ stampText }}</span>
-        <span class="stamp-id">#{{ record?.id ?? '-' }}</span>
+      <div class="summary-primary">
+        <div :class="['verdict-stamp', verdictClass]" aria-label="执行结论">
+          <BurstFx :active="burstActive" />
+          <span class="stamp-text">{{ stampText }}</span>
+          <span class="stamp-id">#{{ record?.id ?? '-' }}</span>
+        </div>
+        <div class="summary-case">
+          <div class="summary-case-name" :title="caseLabel">
+            {{ caseLabel }}
+          </div>
+          <div class="summary-meta" :title="metaText">
+            <EnvBadge :name="record?.env_name" :id="record?.env_id" />
+            <span class="app-data">{{ record?.started_at ?? '-' }}</span>
+            <span class="app-data">{{ durationText }}</span>
+          </div>
+        </div>
       </div>
       <!-- 结论数字：断言/步骤两组分数（排障第一眼要看的两件事） -->
       <div class="verdict-nums">
@@ -60,16 +70,7 @@
       </div>
       <!-- 迷你趋势：横带内 sparkline（悬浮提示/点击选步骤与全尺寸版一致） -->
       <StepTrendChart v-if="steps.length" :steps="steps" compact class="summary-trend" @select="currentStepId = $event" />
-      <!-- 右侧：上下文 meta + 动作 -->
-      <div class="summary-side">
-        <!-- meta 结构化：环境色点一眼辨风险，时间/耗时等机器数据等宽对齐 -->
-        <div class="summary-meta" :title="metaText">
-          <span class="meta-case">{{ record?.case_name || `#${record?.case_id}` || '-' }}</span>
-          <EnvBadge :name="record?.env_name" :id="record?.env_id" />
-          <span class="app-data">{{ record?.started_at ?? '-' }}</span>
-          <span class="app-data">{{ durationText }}</span>
-        </div>
-        <div class="summary-actions">
+      <div class="summary-actions">
           <el-button
             size="small"
             type="success"
@@ -101,7 +102,6 @@
           <el-button size="small" @click="exportCsv" :disabled="!steps.length">导出 CSV</el-button>
           <el-button size="small" @click="exportHtml" :disabled="!steps.length">导出 HTML</el-button>
           <el-button text @click="router.back()">返回</el-button>
-        </div>
       </div>
     </el-card>
 
@@ -492,6 +492,10 @@ const activeTab = ref('request')
 const rerunning = ref(false)
 /** JSON 查看器默认展开层级：2 层防大响应刷屏，可一键全展开/收起 */
 const jsonDeep = ref<number>(2)
+const caseLabel = computed(() => {
+  const current = record.value
+  return current?.case_name || (current?.case_id != null ? `#${current.case_id}` : '执行报告')
+})
 
 // ===== 节点编辑重放（调试口径：按原环境重发一次，不写回报告） =====
 const replayVisible = ref(false)
@@ -756,8 +760,8 @@ watch(record, (r) => {
 const metaText = computed(() => {
   const r = record.value
   return [
-    r?.case_name || `#${r?.case_id}` || '-',
-    r?.env_name || `#${r?.env_id}` || '-',
+    caseLabel.value,
+    r?.env_name || (r?.env_id != null ? `#${r.env_id}` : '未知环境'),
     r?.started_at ?? '-',
     durationText.value,
   ].join('   ')
@@ -978,13 +982,29 @@ onUnmounted(stopPolling)
 }
 
 .summary-card :deep(.el-card__body) {
-  /* grid 四列定死：章 | 分数 | 迷你趋势(弹性) | meta/动作。不用 flex-wrap——
-     上一版 flex-basis 与换行叠加把趋势卡拉伸到 260px，撑爆横带挤死工作区 */
   display: grid;
-  grid-template-columns: auto auto minmax(200px, 1fr) auto;
+  grid-template-columns: minmax(320px, 1.2fr) auto minmax(180px, 0.75fr) auto;
   align-items: center;
-  column-gap: 18px;
-  padding: 10px 16px;
+  column-gap: 16px;
+  padding: 12px 18px;
+}
+
+.summary-primary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.summary-case {
+  min-width: 0;
+}
+.summary-case-name {
+  overflow: hidden;
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 结论章：票据审核章（双线框 = border 外线 + inset outline 内线），结论色经 currentColor 派生 */
@@ -1069,44 +1089,29 @@ onUnmounted(stopPolling)
 /* 窄窗口：趋势降级隐藏（信息非关键），其余三列照常 */
 @media (max-width: 1280px) {
   .summary-card :deep(.el-card__body) {
-    grid-template-columns: auto auto auto;
+    grid-template-columns: minmax(280px, 1fr) auto auto;
   }
   .summary-trend {
     display: none;
   }
 }
-
-/* 右侧列：meta（上）+ 动作（下） */
-.summary-side {
-  justify-self: end;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-}
-
-/* 上下文 meta：结构化单行（用例名 + 环境色点 + 等宽时间/耗时；省略号 + title 全文） */
+/* 技术上下文：环境、时间、耗时属于用例标题下的次级信息 */
 .summary-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
-  max-width: 360px;
-  font-size: 12px;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 5px;
+  font-size: 11px;
   color: var(--app-text-muted);
   white-space: nowrap;
   overflow: hidden;
-}
-/* 用例名是 meta 里的主体，可压缩截断；其余片段保持完整 */
-.meta-case {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
 }
 
 .summary-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-shrink: 0;
 }

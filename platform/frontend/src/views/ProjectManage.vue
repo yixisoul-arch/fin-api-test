@@ -3,6 +3,7 @@
     <div class="page-head">
       <div class="head-left">
         <span class="page-title">项目管理</span>
+        <span v-if="!loading && !loadError" class="page-count">{{ list.length }} 个项目</span>
         <el-button type="primary" @click="openCreate">+ 新建项目</el-button>
       </div>
       <div class="head-right">
@@ -358,6 +359,11 @@ onMounted(() => {
   flex-direction: column;
   height: 100%;
   background: var(--app-bg);
+}
+.page-count {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .table-wrap {
   flex: 1;

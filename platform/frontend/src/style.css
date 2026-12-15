@@ -417,22 +417,24 @@ html.dark .el-table__header-wrapper th.el-table__cell {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 12px 20px;
+  gap: 12px 20px;
+  padding: 14px 20px;
   background: var(--app-card);
   border-bottom: 1px solid var(--app-border);
 }
 .page-head .head-left,
 .page-head .head-right {
   display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
 .page-title {
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--app-text);
-  margin-right: 4px;
+  margin-right: 8px;
   white-space: nowrap;
 }
 
@@ -738,4 +740,28 @@ h3,
   white-space: normal;
   word-break: break-word;
   line-height: 1.5;
+}
+
+/* Keyboard focus stays visible across the operational UI. */
+:where(a, button, [role='button'], [role='tab'], [tabindex]:not([tabindex='-1'])):focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
+}
+
+.el-input__wrapper:has(.el-input__inner:focus-visible),
+.el-textarea__inner:focus-visible,
+.el-select__wrapper:has(input:focus-visible) {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

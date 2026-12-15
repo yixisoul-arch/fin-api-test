@@ -4,8 +4,6 @@
       <!-- 侧边栏品牌渐变背景装饰层 -->
       <div class="sidebar-bg-deco" aria-hidden="true">
         <svg viewBox="0 0 220 800" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
-          <!-- 顶部光晕 -->
-          <ellipse cx="110" cy="60" rx="140" ry="80" fill="rgba(255,255,255,0.06)" />
           <!-- 底部 DAG 节点装饰 -->
           <path d="M60 620 L110 680 M110 680 L170 640 M110 680 L80 740 M110 680 L160 730" stroke="rgba(255,255,255,0.12)" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="4 6" />
           <circle cx="60" cy="620" r="5" fill="rgba(255,255,255,0.25)" />
@@ -49,6 +47,7 @@
         router
         class="nav-menu"
         :collapse="collapsed"
+        aria-label="主导航"
         unique-opened
         :default-openeds="[activeMenuGroup]"
       >
@@ -162,7 +161,12 @@
       <el-header class="topbar">
         <div class="topbar-left">
           <el-tooltip :content="collapsed ? '展开侧边栏' : '收起侧边栏'" placement="top" popper-class="app-tip">
-            <el-button text class="collapse-btn" :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'" @click="toggleSidebar">
+            <el-button
+              text
+              class="collapse-btn"
+              :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
+              @click="toggleSidebar"
+            >
               <!-- 汉堡变叉（微交互提示词 10）：侧栏收起=三横线（可展开），展开=叉（可收起），
                    形变由 collapsed 驱动，与侧栏滑动同步完成 -->
               <span class="burger" :class="{ 'is-x': !collapsed }" aria-hidden="true">
@@ -180,7 +184,7 @@
               {{ item.title }}
             </el-breadcrumb-item>
           </el-breadcrumb>
-          <el-button text class="cmd-trigger" @click="cmdPaletteRef?.open()">
+          <el-button text class="cmd-trigger" aria-label="打开全局搜索" @click="cmdPaletteRef?.open()">
             <el-icon><Search /></el-icon>
             <span class="cmd-trigger-text">搜索</span>
             <el-tag size="small" effect="plain" round class="cmd-trigger-kbd">{{ isMac ? 'Cmd K' : 'Ctrl K' }}</el-tag>
@@ -189,9 +193,12 @@
         <div class="topbar-selectors">
           <el-select
             v-model="store.currentProjectId"
-            :placeholder="store.projects.length ? '选择项目' : '暂无项目'"
+            :placeholder="projectPlaceholder"
+            :loading="projectContextLoading || store.projectsLoading"
+            loading-text="项目加载中…"
             size="default"
             style="width: 180px"
+            aria-label="当前项目"
             @change="onProjectChange"
           >
             <el-option
@@ -201,6 +208,11 @@
               :value="p.id"
             />
           </el-select>
+          <el-tooltip v-if="store.projectsLoadError" content="重试加载项目" placement="top" popper-class="app-tip">
+            <el-button text aria-label="重试加载项目" @click="retryProjectLoad">
+              <el-icon><Refresh /></el-icon>
+            </el-button>
+          </el-tooltip>
           <el-tooltip
             v-if="store.currentProjectId"
             content="项目版本管理"
@@ -217,7 +229,7 @@
           <!-- 执行环境已收敛为用例绑定属性（ed9ae8c），顶栏全局环境选择器随之移除；
                环境的增删改在「环境配置」页，用例改绑在用例列表行内 -->
           <el-tooltip :content="isFullscreen ? '退出全屏' : '进入全屏'" placement="top" popper-class="app-tip">
-            <el-button text @click="toggleFullscreen">
+            <el-button text :aria-label="isFullscreen ? '退出全屏' : '进入全屏'" @click="toggleFullscreen">
               <el-icon><FullScreen /></el-icon>
             </el-button>
           </el-tooltip>
@@ -230,7 +242,7 @@
           <!-- tooltip 必须包在 dropdown 外层：嵌在 dropdown 插槽内会与其触发器事件克隆互相覆盖，导致点击弹不出下拉 -->
           <el-tooltip :content="themeLabel" placement="top" popper-class="app-tip">
             <el-dropdown trigger="click" @command="onThemeCommand">
-              <el-button text>
+              <el-button text :aria-label="themeLabel">
                 <!-- 图标与当前主题模式一一对应：浅色太阳 / 深色月亮 / 跟随系统显示器 -->
                 <el-icon>
                   <Monitor v-if="store.theme === 'auto'" />
@@ -257,7 +269,7 @@
             </el-dropdown>
           </el-tooltip>
           <el-dropdown trigger="click" @command="onUserCommand">
-            <span class="user-chip">
+            <span class="user-chip" :aria-label="store.user?.name || store.user?.username || '当前用户'">
               <img
                 v-if="currentAvatar"
                 :src="currentAvatar"
@@ -372,7 +384,10 @@
         </div>
       </Teleport>
       <el-main class="main">
-        <router-view v-slot="{ Component }">
+        <div v-if="projectContextLoading" class="project-context-skeleton" role="status" aria-label="正在加载项目工作区">
+          <el-skeleton :rows="6" animated />
+        </div>
+        <router-view v-else v-slot="{ Component }">
           <transition name="page-fade" mode="out-in">
             <keep-alive :max="keepAliveMax">
               <component :is="Component" :key="route.fullPath" />
@@ -607,7 +622,7 @@
 import { onMounted, onBeforeUnmount, ref, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { Connection, Share, Setting, Histogram, UserFilled, SwitchButton, List, Folder, Files, Sunny, Moon, Monitor, Search, HomeFilled, ArrowRight, Lock, DataLine, Close, ArrowDown, Avatar, FullScreen, Check, Collection, Key, Grid, QuestionFilled, Operation, Suitcase } from '@element-plus/icons-vue'
+import { Connection, Share, Setting, Histogram, UserFilled, SwitchButton, List, Folder, Files, Sunny, Moon, Monitor, Search, HomeFilled, ArrowRight, Lock, DataLine, Close, ArrowDown, Avatar, FullScreen, Check, Collection, Key, Grid, QuestionFilled, Operation, Suitcase, Refresh } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores'
 import { useTabStore, type TabItem } from '@/stores/tabs'
 import { authApi } from '@/api'
@@ -622,6 +637,12 @@ const store = useAppStore()
 const tabStore = useTabStore()
 const cmdPaletteRef = ref<InstanceType<typeof CommandPalette> | null>(null)
 const versionVisible = ref(false)
+const projectContextLoading = ref(true)
+const projectPlaceholder = computed(() => {
+  if (projectContextLoading.value || store.projectsLoading) return '项目加载中…'
+  if (store.projectsLoadError) return '项目加载失败'
+  return store.projects.length ? '选择项目' : '暂无项目'
+})
 
 // SQL 占位语法字面量（含 }}，不能内嵌进模板插值表达式，经此常量输出）
 const SQL_BRACE = '{{节点.变量}}'
@@ -818,6 +839,21 @@ function onThemeCommand(cmd: 'light' | 'dark' | 'auto') {
 
 function onProjectChange(id: number) {
   store.setProject(id)
+}
+
+async function retryProjectLoad() {
+  try {
+    await store.loadProjects()
+    if (store.currentProjectId) {
+      await store.loadEnvironments()
+      await store.loadFieldDict()
+    } else if (route.path !== '/projects') {
+      router.replace('/projects')
+    }
+    loadCurrentAvatar()
+  } catch {
+    return
+  }
 }
 
 // ===== 浏览器全屏切换 =====
@@ -1072,9 +1108,16 @@ watch(() => route.fullPath, () => {
 
 onMounted(async () => {
   // 主题已在 App.vue 初始化，这里无需重复
-  await store.loadUser()
-  if (!store.user) return
-  await store.loadProjects()
+  try {
+    await store.loadUser()
+    if (!store.user) return
+    await store.loadProjects()
+  } catch {
+    loadCurrentAvatar()
+    return
+  } finally {
+    projectContextLoading.value = false
+  }
   if (store.currentProjectId) {
     await store.loadEnvironments()
     await store.loadFieldDict()
@@ -1108,7 +1151,7 @@ onMounted(async () => {
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.9;
+  opacity: 0.42;
 }
 .sidebar-bg-deco svg {
   width: 100%;
@@ -1303,6 +1346,7 @@ onMounted(async () => {
   background: var(--app-card);
   border-bottom: 1px solid var(--app-border);
 }
+
 /* topbar 底部品牌色渐变线 */
 .topbar::after {
   content: '';
@@ -1411,11 +1455,15 @@ onMounted(async () => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .main {
   padding: 20px;
   overflow: auto;
-  /* 极淡品牌色渐变：从顶部微蓝过渡到背景色，营造层次感 */
-  background: linear-gradient(180deg, color-mix(in srgb, var(--app-primary) 4%, transparent) 0%, var(--app-bg) 180px);
+  background: var(--app-bg);
+}
+.project-context-skeleton {
+  width: min(100%, 1180px);
+  margin: 0 auto;
 }
 
 /* ===== 标签页栏 ===== */
@@ -1765,4 +1813,5 @@ html.theme-switching *::after {
     transition: none;
   }
 }
+
 </style>

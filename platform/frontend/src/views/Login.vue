@@ -92,10 +92,7 @@
 
     <!-- 右侧表单区 -->
     <main class="form-panel">
-      <!-- 卡片翻面（微交互提示词 9）：登录/注册切换时整卡绕纵轴 3D 翻转
-           （out-in：旧面转到侧棱 → 新面从另一侧翻入）；注册关闭时无第二面，自然退化 -->
-      <Transition name="card-flip" mode="out-in">
-        <div class="form-card" :key="activeTab">
+      <div class="form-card">
           <div class="card-header">
             <h2 class="card-title">{{ activeTab === 'login' ? '欢迎回来' : '创建账号' }}</h2>
             <p class="card-sub">{{ activeTab === 'login' ? '登录以继续使用平台' : '注册后即可开始编排用例' }}</p>
@@ -151,7 +148,6 @@
           </p>
         </el-form>
       </div>
-      </Transition>
     </main>
   </div>
 </template>
@@ -244,7 +240,7 @@ async function onSubmit() {
   overflow: hidden;
 }
 
-/* ===== 左侧品牌展示区：实底深墨青 + 蓝图网格（工程制图纸，替代渐变光晕） ===== */
+/* ===== 左侧品牌展示区：实底深墨青 + 克制的蓝图网格 ===== */
 .brand-panel {
   position: relative;
   flex: 1;
@@ -256,21 +252,17 @@ async function onSubmit() {
   padding: 60px 56px;
   overflow: hidden;
 }
-/* 蓝图网格：主网格 24px + 细分格 4px（品牌母题：测试画布的工程底纹） */
+/* 保留与画布呼应的主网格，降低细密纹理对标题和流程图的干扰 */
 .brand-panel::before {
   content: '';
   position: absolute;
   inset: 0;
   background-image:
     linear-gradient(var(--app-grid-line-strong) 1px, transparent 1px),
-    linear-gradient(90deg, var(--app-grid-line) 1px, transparent 1px),
-    linear-gradient(var(--app-grid-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--app-grid-line) 1px, transparent 1px);
   background-size:
     var(--app-grid-size) var(--app-grid-size),
-    var(--app-grid-size) var(--app-grid-size),
-    calc(var(--app-grid-size) / 6) calc(var(--app-grid-size) / 6),
-    calc(var(--app-grid-size) / 6) calc(var(--app-grid-size) / 6);
+    var(--app-grid-size) var(--app-grid-size);
   background-position: -1px -1px;
   pointer-events: none;
 }
@@ -363,8 +355,6 @@ async function onSubmit() {
   align-items: center;
   justify-content: center;
   padding: 40px;
-  /* 卡片翻面的 3D 透视（微交互提示词 9）：父级提供 perspective，子卡 rotateY 才有纵深 */
-  perspective: 1200px;
 }
 .form-card {
   width: 100%;
@@ -419,21 +409,6 @@ async function onSubmit() {
 .pwd-ok { color: var(--app-success); margin-left: 6px; }
 .pwd-bad { color: var(--app-text-muted); margin-left: 6px; }
 
-/* ===== 登录/注册切换过渡 ===== */
-/* 整卡翻面（微交互提示词 9，out-in）：旧面加速转到侧棱（-90°），
-   新面从另一侧（+90°）减速翻入——如同翻过一张卡片 */
-.card-flip-enter-active {
-  transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-.card-flip-leave-active {
-  transition: transform 0.2s ease-in;
-}
-.card-flip-enter-from {
-  transform: rotateY(90deg);
-}
-.card-flip-leave-to {
-  transform: rotateY(-90deg);
-}
 /* 条件字段高度展开/收起（max-height 近似，避免布局跳变） */
 .field-collapse-enter-active,
 .field-collapse-leave-active {
@@ -448,14 +423,11 @@ async function onSubmit() {
   max-height: 0;
 }
 @media (prefers-reduced-motion: reduce) {
-  .card-flip-enter-active,
-  .card-flip-leave-active,
   .field-collapse-enter-active,
   .field-collapse-leave-active {
     transition: none;
   }
 }
-
 /* ===== 响应式：窄屏隐藏左侧品牌区 ===== */
 @media (max-width: 900px) {
   .brand-panel {

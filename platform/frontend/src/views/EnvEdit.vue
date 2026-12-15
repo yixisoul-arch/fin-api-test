@@ -779,6 +779,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 .card-section {
   background: var(--app-card-solid);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius-lg);
   padding: 18px 22px;
   margin-bottom: 14px;

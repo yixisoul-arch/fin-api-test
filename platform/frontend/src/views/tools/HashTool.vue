@@ -12,18 +12,22 @@
       <el-checkbox v-model="upper" size="small">大写输出</el-checkbox>
       <span v-if="!subtleOk" class="sha-warn">当前环境不支持 WebCrypto（需 HTTPS 或 localhost），仅 MD5 可用</span>
     </div>
-    <div v-for="row in rows" :key="row.algo" class="out-row">
-      <el-tag size="small" effect="plain" class="algo-tag">{{ row.algo }}</el-tag>
-      <span class="out-value mono" :class="{ 'is-empty': !row.value }">{{ row.value || '—' }}</span>
-      <CopyBtn v-if="row.value" :value="row.value" />
+    <div v-if="text" class="hash-results">
+      <div v-for="row in rows" :key="row.algo" class="out-row">
+        <el-tag size="small" effect="plain" class="algo-tag">{{ row.algo }}</el-tag>
+        <span class="out-value mono" :class="{ 'is-empty': !row.value }">{{ row.value || '—' }}</span>
+        <CopyBtn v-if="row.value" :value="row.value" />
+      </div>
     </div>
+    <EmptyState v-else description="输入文本后查看 MD5 与 SHA 系列哈希" :image-size="50" />
   </ToolPage>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import ToolPage from './ToolPage.vue'
 import CopyBtn from '@/components/CopyBtn.vue'
+import EmptyState from '@/components/EmptyState.vue'
 import { md5 } from '@/utils/md5'
 
 const text = ref('')
@@ -45,8 +49,8 @@ const rows = computed(() => {
 let timer: number | undefined
 watch(text, (v) => {
   window.clearTimeout(timer)
+  sha.value = {}
   if (!subtleOk || !v) {
-    sha.value = {}
     return
   }
   timer = window.setTimeout(async () => {
@@ -61,6 +65,7 @@ watch(text, (v) => {
     sha.value = out
   }, 300)
 })
+onBeforeUnmount(() => window.clearTimeout(timer))
 </script>
 
 <style scoped>
@@ -79,14 +84,24 @@ watch(text, (v) => {
   font-size: 12px;
   color: var(--app-warn-text);
 }
+.hash-results {
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+}
 .out-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 0;
-  border-bottom: 1px dashed var(--app-border);
+  min-height: 42px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-card);
 }
-.out-row:last-child { border-bottom: none; }
+.out-row:last-child {
+  border-bottom: none;
+}
 .algo-tag {
   flex-shrink: 0;
   width: 78px;

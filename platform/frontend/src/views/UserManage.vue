@@ -3,6 +3,7 @@
     <div class="page-head">
       <div class="head-left">
         <span class="page-title">用户管理</span>
+        <span v-if="!loading && !loadError" class="page-count">{{ users.length === allUsers.length ? `${allUsers.length} 个用户` : `${users.length} / ${allUsers.length} 个用户` }}</span>
         <el-button type="primary" @click="openCreate">+ 新建用户</el-button>
       </div>
       <div class="head-right">
@@ -437,9 +438,18 @@ onMounted(load)
   gap: 12px;
   height: 100%;
 }
+.page-count {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
 .table-card {
+  flex: 1;
+  min-height: 0;
   background: var(--app-card);
   border-radius: var(--app-radius-lg);
+  min-width: 0;
+  overflow: auto;
 }
 .pagination-wrap {
   display: flex;

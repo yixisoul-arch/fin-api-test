@@ -785,8 +785,9 @@ onMounted(() => {
   width: 220px;
   flex-shrink: 0;
   background: var(--app-card);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
-  padding: 12px;
+  padding: 16px 12px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -803,9 +804,9 @@ onMounted(() => {
   align-items: center;
 }
 .sidebar-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--app-text-muted);
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--app-text);
 }
 .tree-node {
   flex: 1;
@@ -873,6 +874,7 @@ onMounted(() => {
   flex: 1;
   min-width: 0;
   background: var(--app-card);
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
   padding: 16px;
   display: flex;

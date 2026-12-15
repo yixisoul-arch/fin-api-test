@@ -1,13 +1,5 @@
 <template>
-  <div class="callback-verify">
-    <el-card shadow="never" class="main-card">
-      <template #header>
-        <div class="card-head">
-          <span class="title">回调验签工具</span>
-          <span class="sub">粘贴完整回调报文（含 sign/signType），环境公钥 RSA2 验签</span>
-        </div>
-      </template>
-
+  <ToolPage title="回调验签工具" sub="使用所选环境的密钥库验证 RSA2 签名">
       <el-form label-position="top" @submit.prevent>
         <div class="ctrl-row">
           <el-form-item label="环境（密钥库来源）">
@@ -81,8 +73,7 @@
         </div>
       </template>
       <EmptyState v-else-if="!payloadText" description="粘贴回调报文后点「验签」" :image-size="70" />
-    </el-card>
-  </div>
+  </ToolPage>
 </template>
 
 <script setup lang="ts">
@@ -90,6 +81,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import { envApi } from '@/api'
+import ToolPage from './ToolPage.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import CopyBtn from '@/components/CopyBtn.vue'
 import { CALLBACK_PREFILL_KEY } from '@/constants/tools'
@@ -164,31 +156,6 @@ async function onVerify() {
 </script>
 
 <style scoped>
-.callback-verify {
-  padding: 16px;
-  height: 100%;
-  overflow: auto;
-  background: var(--app-bg);
-}
-.main-card {
-  max-width: 1100px;
-  margin: 0 auto;
-}
-.card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.card-head .title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--app-text);
-}
-.card-head .sub {
-  font-size: 12px;
-  color: var(--app-text-muted);
-}
 .ctrl-row {
   display: flex;
   align-items: flex-end;

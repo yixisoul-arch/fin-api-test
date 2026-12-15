@@ -971,6 +971,18 @@ watch(currentProjectId, () => {
   height: 100%;
   background: var(--app-bg);
 }
+.api-manage > .group-layout {
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  background: var(--app-card);
+}
+.api-manage .group-side {
+  background: color-mix(in srgb, var(--app-primary) 2%, var(--app-card));
+}
+.api-manage .group-main {
+  background: var(--app-card);
+  padding: 18px 22px;
+}
 .main-head {
   display: flex;
   align-items: center;
@@ -978,7 +990,7 @@ watch(currentProjectId, () => {
   margin-bottom: 12px;
 }
 .main-title {
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--app-text);
 }

@@ -3,6 +3,7 @@
     <div class="page-head">
       <div class="head-left">
         <span class="page-title">字段字典</span>
+        <span v-if="!loading && !loadError" class="page-count">{{ filteredList.length }} 条字段</span>
         <el-button type="primary" @click="openCreate">+ 新建字典</el-button>
         <el-button @click="openBatch">批量导入</el-button>
       </div>
@@ -353,6 +354,11 @@ watch(() => store.currentProjectId, (n, old) => {
   flex-direction: column;
   height: 100%;
 }
+.page-count {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
 .table-wrap {
   flex: 1;
   min-height: 0;
@@ -369,5 +375,4 @@ watch(() => store.currentProjectId, (n, old) => {
   display: flex;
   justify-content: flex-end;
 }
-
 </style>

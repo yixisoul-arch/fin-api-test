@@ -51,7 +51,10 @@
           <el-button size="small" @click="load">重试</el-button>
         </div>
 
-        <EmptyState v-else-if="!loading && !currentCase" description="选择左侧用例查看其数据集" />
+        <EmptyState
+          v-else-if="!loading && !currentCase"
+          :description="cases.length ? '选择左侧用例查看其数据集' : '当前项目暂无用例'"
+        />
 
         <template v-else-if="currentCase">
           <!-- 该用例的数据集切换条（chip 可拖拽排序，顺序按用户记忆） -->

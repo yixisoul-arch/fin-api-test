@@ -4,6 +4,8 @@ import { projectApi, envApi, authApi, dictApi, getToken, setToken, clearToken, t
 
 export const useAppStore = defineStore('app', () => {
   const projects = ref<Project[]>([])
+  const projectsLoading = ref(false)
+  const projectsLoadError = ref(false)
   const currentProjectId = ref<number | null>(null)
   const environments = ref<Environment[]>([])
   const user = ref<User | null>(null)
@@ -50,6 +52,7 @@ export const useAppStore = defineStore('app', () => {
   // 当前项目记忆：localStorage 持久化，刷新后恢复
   // （全局环境记忆已随用例严格绑定环境改造移除：环境是用例属性，不再是全局工作态）
   const PROJECT_KEY = 'fin_current_project_id'
+  let projectsLoadCount = 0
 
   function isLoggedIn(): boolean {
     return !!getToken()
@@ -85,12 +88,23 @@ export const useAppStore = defineStore('app', () => {
   }
 
   async function loadProjects() {
-    projects.value = await projectApi.list()
-    // 恢复记忆的项目：优先 localStorage，其次取第一个
-    if (!currentProjectId.value) {
-      const saved = Number(localStorage.getItem(PROJECT_KEY))
-      const exists = saved && projects.value.some((p) => p.id === saved)
-      currentProjectId.value = exists ? saved : (projects.value[0]?.id ?? null)
+    projectsLoadCount += 1
+    projectsLoading.value = true
+    projectsLoadError.value = false
+    try {
+      projects.value = await projectApi.list()
+      // 恢复记忆的项目：优先 localStorage，其次取第一个
+      if (!currentProjectId.value) {
+        const saved = Number(localStorage.getItem(PROJECT_KEY))
+        const exists = saved && projects.value.some((p) => p.id === saved)
+        currentProjectId.value = exists ? saved : (projects.value[0]?.id ?? null)
+      }
+    } catch (error) {
+      projectsLoadError.value = true
+      throw error
+    } finally {
+      projectsLoadCount -= 1
+      projectsLoading.value = projectsLoadCount > 0
     }
   }
 
@@ -132,6 +146,8 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     projects,
+    projectsLoading,
+    projectsLoadError,
     currentProjectId,
     environments,
     user,

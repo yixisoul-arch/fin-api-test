@@ -20,17 +20,6 @@
           </p>
           <p v-else class="welcome-sub">当前项目还没有执行记录</p>
         </div>
-        <!-- 品牌 DAG 插画缩小版（与 favicon/登录页同视觉语言） -->
-        <svg class="welcome-art" viewBox="0 0 150 100" fill="none" aria-hidden="true">
-          <path d="M30 26 C 48 26, 44 50, 62 50" class="dag-edge" />
-          <path d="M30 74 C 48 74, 44 50, 62 50" class="dag-edge" />
-          <path d="M96 50 C 110 50, 106 26, 124 26" class="dag-edge" />
-          <rect x="6" y="12" width="34" height="28" rx="2" class="dag-node" />
-          <rect x="6" y="60" width="34" height="28" rx="2" class="dag-node" />
-          <rect x="62" y="36" width="36" height="28" rx="2" class="dag-node dag-node-main" />
-          <rect x="120" y="12" width="22" height="28" rx="2" class="dag-badge" />
-          <path d="M126 24 l3.5 4.5 l6 -7.5" class="dag-check" />
-        </svg>
       </section>
 
       <!-- ===== 统计行：当前项目概览（点击直达对应页面；语义化 <button> 保证键盘可达） ===== -->
@@ -89,8 +78,7 @@
             <el-button type="primary" @click="router.push('/cases')">去执行用例</el-button>
           </EmptyState>
 
-          <!-- 卡片堆叠（微交互提示词 11）：顶层完整卡片，第 2/3 层缩放下移露边；
-               点下层卡片翻到顶层（FLIP 平滑换位），点顶层进报告；更深层进入下方「更早」列表 -->
+          <!-- 最近三次执行保留独立行，最新记录进入报告，其余记录可置顶查看 -->
           <div v-else class="exec-deck">
             <TransitionGroup name="deck">
               <button
@@ -325,12 +313,12 @@ function openGuide() {
 
 <style scoped>
 .home-page {
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 20px 24px 40px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 4px 24px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 .empty-project { border-radius: var(--app-radius-lg); }
 
@@ -341,13 +329,13 @@ function openGuide() {
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  padding: 22px 28px;
+  padding: 18px 24px;
   border-radius: var(--app-radius-lg);
   background: var(--app-card-solid);
   border: 1px solid var(--app-border);
   border-left: 3px solid var(--app-primary);
   box-shadow: var(--app-shadow-sm);
-  min-height: 96px;
+  min-height: 100px;
   overflow: hidden;
 }
 .welcome-text { min-width: 0; }
@@ -370,23 +358,6 @@ function openGuide() {
   gap: 6px;
   flex-wrap: wrap;
 }
-.welcome-art { flex-shrink: 0; width: 150px; height: 100px; }
-.dag-node {
-  fill: color-mix(in srgb, var(--app-primary) 8%, var(--app-card-solid));
-  stroke: var(--app-primary);
-  stroke-width: 1.4;
-}
-.dag-node-main { fill: color-mix(in srgb, var(--app-primary) 16%, var(--app-card-solid)); }
-.dag-edge {
-  stroke: var(--app-primary);
-  stroke-width: 1.4;
-  stroke-dasharray: 5 4;
-  opacity: 0.6;
-  fill: none;
-}
-.dag-badge { fill: var(--app-success); opacity: 0.18; }
-.dag-check { stroke: var(--app-success); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
-
 /* ===== 统计行：台账条（单一面板 + 列间发丝线，替代 4 张等分卡片的仪表盘套路） ===== */
 .stats {
   display: grid;
@@ -457,9 +428,9 @@ function openGuide() {
    避免 deck 改紧凑后左下角留白 */
 .workbench {
   display: grid;
-  grid-template-columns: 1.65fr 1fr;
-  gap: 12px;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 0.9fr);
+  gap: 16px;
+  align-items: start;
 }
 .panel {
   background: var(--app-card-solid);
@@ -481,19 +452,16 @@ function openGuide() {
 .panel-tools { display: flex; align-items: center; gap: 2px; }
 .go-icon { margin-left: 2px; }
 
-/* ===== 最近执行：卡片堆叠（微交互提示词 11）=====
-   顶层完整卡片，第 2/3 层缩放下移露边（透明度递减）；
-   容器固定高度 = 42px 卡片 + 两层各 10px 露边 */
+/* 最近三次执行保持相同信息密度，状态色只用于定位结果 */
 .exec-deck {
-  position: relative;
-  height: 62px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: auto;
   flex-shrink: 0;
 }
 .deck-card {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
+  position: relative;
   height: 42px;
   display: flex;
   align-items: center;
@@ -541,13 +509,11 @@ function openGuide() {
 }
 .deck-card.is-terminated::before { background: var(--app-text-faint); }
 .deck-card:hover { border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border)); }
-.deck-depth-1 { transform: translateY(10px) scale(0.97); opacity: 0.8; }
-.deck-depth-2 { transform: translateY(20px) scale(0.94); opacity: 0.6; }
-/* TransitionGroup FLIP：点下层卡片换位时平滑滑到新层位（弹性收尾） */
+/* TransitionGroup keeps the row order change legible when a record is pinned. */
 .deck-move {
-  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease;
+  transition: transform 0.2s ease, opacity 0.2s ease;
 }
-/* 翻到顶层的到达高亮：主色描边先亮后淡（900ms），内容雷同也能看出置顶成功 */
+/* The pinned record remains identifiable after its position changes. */
 .deck-card.deck-arrived {
   border-color: var(--app-primary);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-primary) 22%, transparent);
@@ -557,7 +523,7 @@ function openGuide() {
   .deck-card.deck-arrived { border-color: var(--app-primary); box-shadow: none; }
 }
 
-/* ===== 更早的执行：堆叠第 4 层起的紧凑行 ===== */
+/* Earlier executions remain compact below the recent set. */
 .earlier-head {
   margin-top: 12px;
   padding-top: 10px;
@@ -627,7 +593,7 @@ function openGuide() {
    指南面板吸掉与左栏的等高差量（快捷键区锚到底部，链接区在顶部） */
 .side-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .side-col .panel { width: 100%; }
-.side-col .guide-panel { flex: 1; }
+.side-col .guide-panel { flex: none; }
 .guide-panel .guide-kbd { margin-top: auto; padding-top: 10px; }
 .quick-list { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .quick-row {
@@ -680,10 +646,10 @@ kbd {
 
 /* ===== 指南抽屉样式已随 HomeGuideDrawer 组件内聚 ===== */
 
-/* ===== 窄屏 ===== */
+/* ===== 桌面工作区窄窗口降级 ===== */
 @media (max-width: 960px) {
   .workbench { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, 1fr); }
-  .welcome-art { display: none; }
 }
+
 </style>

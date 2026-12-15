@@ -127,17 +127,6 @@ function goBack() {
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-lg);
   box-shadow: var(--app-shadow-sm);
-  animation: nf-enter 0.45s cubic-bezier(0.25, 0.8, 0.25, 1) both;
-}
-@keyframes nf-enter {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 .nf-illust {
   margin-bottom: 8px;
@@ -171,10 +160,5 @@ function goBack() {
 }
 .nf-stroke-break {
   stroke: var(--app-warn-accent);
-}
-@media (prefers-reduced-motion: reduce) {
-  .nf-card {
-    animation: none;
-  }
 }
 </style>
